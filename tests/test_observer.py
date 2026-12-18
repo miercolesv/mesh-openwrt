@@ -69,6 +69,15 @@ class Observer(unittest.TestCase):
                          ['accepted','duplicate','accepted','out-of-order','accepted','retired-boot'])
         self.assertIsNone(rows[4]['radios'][1]['busy_pct'])
 
+    def test_boot_eviction_past_32_reboots(self):
+        base = sample()
+        events = [change(base, seq=1000, boot_id=f'00000000-0000-4000-8000-{i:012d}') for i in range(36)]
+        # Replaying a recent retired boot is still rejected; the 36th boot is accepted.
+        events.append(change(base, seq=2000, boot_id=f'00000000-0000-4000-8000-{34:012d}'))
+        rows = self.replay(*events)
+        self.assertEqual([x['state'] for x in rows[:36]], ['accepted'] * 36)
+        self.assertEqual(rows[36]['state'], 'retired-boot')
+
     def test_survey_boundaries(self):
         a = sample()
         for patch in [dict(active_ms=0, busy_ms=0), dict(active_ms=1001,busy_ms=321),

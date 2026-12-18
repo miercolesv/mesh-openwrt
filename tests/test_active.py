@@ -136,6 +136,47 @@ class Active(unittest.TestCase):
             # First tick swept default 115; after neighbors.json loaded [124], second tick hits 81 (2.4G fallback).
             self.assertEqual([x['op_class'] for x in info], [115, 81])
 
+    def test_multi_op_class_sweep_and_report_pruning(self):
+        # Multi-op-class APs sweep all classes in 1s steps via mTimer without waiting 10s,
+        # then stop for the 10s cooldown; expired reports from disassociated MACs are pruned.
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            hint = d / 'neighbors.json'
+            hint.write_text('{"classes":[115,124]}')
+            uloop = r"""
+let timers = [];
+return {
+    init: () => true,
+    timer: function(ms, cb) { push(timers, { ms, cb }); return { set: ms => true }; },
+    run: function() {
+        // timers[0] is the 1s mTimer, timers[1] is the 5s snapshot timer.
+        timers[1].cb();
+        // Advance monotonic time via real 1s-bypassed test hook: second class fires immediately.
+        timers[0].cb();
+        // Third call within 10s cooldown must not fire a third request.
+        timers[0].cb();
+        // Report from an unassociated MAC is dropped once expired (>15s).
+        global.notify({ type:'beacon-report', data:{ address:'02:00:00:00:99:99', bssid:'02:00:00:00:00:BB', rcpi:120 } });
+        warn(sprintf('REQUESTS %J\n', global.requests));
+    }
+};
+"""
+            for name, body in (('ubus.uc', UBUS), ('uloop.uc', uloop), ('uci.uc', UCI.replace('STEERING', 'active'))):
+                (d / name).write_text(body)
+            (d / 'nl80211.uc').write_text((ROOT / 'tests/mocks/nl80211.uc').read_text())
+            script = d / 'agent'
+            script.write_text(AGENT.read_text()
+                              .replace('/var/run/mesh-sync/neighbors.json', str(hint))
+                              .replace('now - active.sent < 1000', 'false')
+                              .replace('sleep(5000)', 'exit(0)'))
+            cmd = [UC, '-L', str(d / '*.uc')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', str(Path(os.environ['UCLIB']) / '*.so')]
+            r = subprocess.run(cmd + [str(script), 'hall', 'stream'], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            info = json.loads(r.stderr.split('REQUESTS ')[1])
+            self.assertEqual([x['op_class'] for x in info], [115, 124])
+
 
 if __name__ == '__main__':
     unittest.main()

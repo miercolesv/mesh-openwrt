@@ -25,13 +25,19 @@ function uuid() { return trim(fs.readfile('/proc/sys/kernel/random/uuid')); }
 function encode(x) { return sprintf('%J', x); }
 function read(path) {
     if (!fs.stat(path)) return null;
-    let data = json(fs.readfile(path));
+    let data;
+    try { data = json(fs.readfile(path)); } catch (e) { ensure(false, 'invalid-state'); }
     ensure(type(data) == 'object', 'invalid-state');
     return data;
 }
 function write(path, data) {
-    ensure(fs.writefile(path + '.new', data) == length(data) &&
-        fs.chmod(path + '.new', 0600) && fs.rename(path + '.new', path), 'write-failed');
+    let tmp = path + '.new', f = fs.open(tmp, 'w', 0600);
+    let written = f ? f.write(data) : -1;
+    if (f) f.close();
+    if (written != length(data) || !fs.chmod(tmp, 0600) || !fs.rename(tmp, path)) {
+        fs.unlink(tmp);
+        ensure(false, 'write-failed');
+    }
 }
 function save(path, data) { write(path, encode(data)); }
 function acquire(name) {
@@ -102,6 +108,7 @@ function stage(values, before) {
     let dir = run + 'stage';
     fs.mkdir(dir, 0700);
     fs.mkdir(dir + '/delta', 0700);
+    fs.unlink(dir + '/delta/wireless');
     write(dir + '/wireless', before);
     let c = uci.cursor(dir, dir + '/delta', dir + '/empty');
     for (let name, p in values) {
@@ -113,6 +120,7 @@ function stage(values, before) {
         }
     }
     ensure(c.commit('wireless'), 'stage-failed');
+    fs.unlink(dir + '/delta/wireless');
     let check = uci.cursor(dir, dir + '/delta', dir + '/empty');
     for (let name, p in values) ensure(equal(iface(check, name), p), 'verify-stage');
     let next = fs.readfile(dir + '/wireless');
@@ -528,12 +536,14 @@ function radioStage(radioName, channel, htmode, before) {
     let dir = run + 'stage';
     fs.mkdir(dir, 0700);
     fs.mkdir(dir + '/delta', 0700);
+    fs.unlink(dir + '/delta/wireless');
     write(dir + '/wireless', before);
     let c = uci.cursor(dir, dir + '/delta', dir + '/empty');
     ensure(c.get('wireless', radioName) == 'wifi-device', 'unknown-radio');
     ensure(c.set('wireless', radioName, 'channel', channel), 'stage-failed');
     ensure(c.set('wireless', radioName, 'htmode', htmode), 'stage-failed');
     ensure(c.commit('wireless'), 'stage-failed');
+    fs.unlink(dir + '/delta/wireless');
     let check = uci.cursor(dir, dir + '/delta', dir + '/empty');
     ensure(check.get('wireless', radioName, 'channel') === channel &&
         check.get('wireless', radioName, 'htmode') === htmode, 'verify-stage');
@@ -1132,12 +1142,26 @@ function web(d, list) {
 // Active steering requests queued by mesh-roam. Each request is used once,
 // must be fresh and must match the published revision. Results are kept in
 // RAM for the dashboard; association changes are observed by mesh-roam.
+function appendSteerLog(entry) {
+    let log;
+    try { log = read(run + 'steer-log'); } catch (e) { log = null; }
+    if (!log || type(log.items) != 'array') log = { items:[] };
+    push(log.items, entry);
+    if (length(log.items) > 32) shift(log.items);
+    save(run + 'steer-log', log);
+}
+
 function steerController(d, list) {
-    let q = read(run + 'steer');
+    let q;
+    try { q = read(run + 'steer'); } catch (e) { fs.unlink(run + 'steer'); die(e); }
     fs.unlink(run + 'steer');
     if (!q) return { state:'idle' };
     ensure(cfg.steering === 'active', 'steering-not-enabled');
-    ensure(q.revision === d.revision && type(q.at) == 'int' && now() - q.at <= 3, 'stale-request');
+    if (q.revision !== d.revision || type(q.at) != 'int' || now() - q.at > 3) {
+        if (type(q.mac) == 'string' && type(q.from) == 'string' && type(q.to) == 'string')
+            appendSteerLog({ at:now(), mac:q.mac, from:q.from, to:q.to, revision:d.revision, state:'stale-request' });
+        ensure(false, 'stale-request');
+    }
     let byId = {}, c = uci.cursor();
     for (let peer in list) byId[peer.id] = peer;
     let from = byId[q.from], to = byId[q.to];
@@ -1173,10 +1197,7 @@ function steerController(d, list) {
         result.state = r.state === 'submitted' ? 'submitted' : 'source-' + r.state;
         if (type(r.token) == 'int') result.token = r.token;
     }
-    let log = read(run + 'steer-log') || { items:[] };
-    push(log.items, result);
-    if (length(log.items) > 32) shift(log.items);
-    save(run + 'steer-log', log);
+    appendSteerLog(result);
     return result;
 }
 
@@ -1240,7 +1261,7 @@ function trialController(d, list) {
 
 function controller() {
     ensure(cfg.controller == '1', 'controller-only');
-    acquire('controller');
+    acquire(cmd === 'steer' ? 'steer' : 'controller');
     let d = read(desired);
     if (cmd == 'save-draft') {
         ensure(d, 'initialize-first');
@@ -1335,7 +1356,20 @@ function controller() {
 
 try {
     if (cmd == 'web') {
-        job = read(run + 'queue');
+        let queuePath = fs.stat(run + 'queue') ? run + 'queue' : null;
+        if (!queuePath) {
+            let jobsDir = run + 'jobs';
+            let files = sort(filter(fs.lsdir(jobsDir) || [], f => match(f, /\.json$/)));
+            let bestAt = null;
+            for (let f in files) {
+                let p = jobsDir + '/' + f, st = fs.stat(p);
+                if (!st) continue;
+                let t = st.mtime;
+                if (bestAt == null || t < bestAt) { bestAt = t; queuePath = p; }
+            }
+        }
+        if (!queuePath) exit(0);
+        try { job = read(queuePath); } catch (e) { fs.unlink(queuePath); exit(0); }
         if (!job) exit(0);
         let result;
         try {
@@ -1345,8 +1379,20 @@ try {
             if (reason == 'busy') exit(0);
             result = { state:reason };
         }
+        let replyObj = { id:job.id, result, at:now() };
+        if (valid(job.id, /^[a-zA-Z0-9_-]{1,64}$/)) {
+            let repliesDir = run + 'replies';
+            fs.mkdir(repliesDir, 0700);
+            save(repliesDir + '/' + job.id + '.json', replyObj);
+            let cur = now(), rfiles = filter(fs.lsdir(repliesDir) || [], f => match(f, /\.json$/));
+            for (let rf in rfiles) {
+                let rp = repliesDir + '/' + rf, rdata = null;
+                try { rdata = read(rp); } catch (e) {}
+                if (!rdata || (type(rdata.at) == 'int' && cur - rdata.at > 300)) fs.unlink(rp);
+            }
+        }
         save(run + 'reply', { id:job.id, result });
-        fs.unlink(run + 'queue');
+        fs.unlink(queuePath);
         exit(0);
     }
     if (cmd == 'list') {

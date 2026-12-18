@@ -188,12 +188,16 @@ function reduce(e) {
     let n = nodes[e.node_id];
     if (!n) {
         check(length(keys(nodes)) < 32, 'node capacity');
-        n = nodes[e.node_id] = { retired: {}, seq: -1, prev: {} };
+        n = nodes[e.node_id] = { retired: {}, retiredOrder: [], seq: -1, prev: {} };
     }
     if (exists(n.retired, e.boot_id)) return 'retired-boot';
     if (n.boot && n.boot != e.boot_id) {
-        check(length(keys(n.retired)) < 32, 'boot capacity');
-        n.retired[n.boot] = true;
+        if (!exists(n.retired, n.boot)) {
+            if (length(n.retiredOrder) >= 32)
+                delete n.retired[shift(n.retiredOrder)];
+            n.retired[n.boot] = true;
+            push(n.retiredOrder, n.boot);
+        }
         n.prev = {};
         n.seq = -1;
     }

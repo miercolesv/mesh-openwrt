@@ -681,9 +681,20 @@ class Steering(Sync):
         self.assertFalse(self.sent.exists())
 
     def test_refusals(self):
+        import fcntl
         self.queue(at=0)
         self.assertIn('stale-request', self.call('steer', ok=False))
+        log = json.loads((self.base / 'flint/run/steer-log').read_text())['items']
+        self.assertEqual(log[-1]['state'], 'stale-request')
         self.call('steer')  # empty queue is idle
+        # Holding controller.lock (e.g. slow reconcile) must not block steer.
+        with open(self.base / 'flint/run/controller.lock', 'a') as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.queue()
+            self.assertIn('submitted', self.call('steer'))
+        (self.base / ('hall/run/steer-' + self.ids[0].replace(':', ''))).unlink()
+        (self.base / 'hall/run/steer-last').unlink()
+        self.sent.unlink()
         path = self.base / 'floor1/meshsync'
         path.write_text(path.read_text().replace(" option steering 'active'\n", ''))
         self.queue()
@@ -825,6 +836,33 @@ class RadioControl(Sync):
         rep2 = json.loads((self.base / 'flint/run/reply').read_text())
         self.assertEqual(rep2['result']['state'], 'applied')
         self.assertIn("option channel '44'", (self.base / 'hall/wireless').read_text())
+
+    def test_stale_stage_delta_and_concurrent_lanes(self):
+        # Orphaned UCI delta from an earlier failed stage must not leak into the next radio-set.
+        delta_dir = self.base / 'hall/run/stage/delta'
+        delta_dir.mkdir(parents=True, exist_ok=True)
+        (delta_dir / 'wireless').write_text("wireless.radio0.channel='165'\nwireless.main.ssid='Leaked'\n")
+        res = json.loads(self.call('radio-set', 'hall', 'radio0', '44', 'HE80'))
+        self.assertEqual(res['state'], 'applied')
+        wireless = (self.base / 'hall/wireless').read_text()
+        self.assertIn("option channel '44'", wireless)
+        self.assertNotIn('Leaked', wireless)
+        self.assertFalse((delta_dir / 'wireless').exists())
+
+        # Concurrent sync + radio jobs enqueue in separate lanes without clobbering,
+        # duplicate same-lane job returns busy, and both per-job replies are preserved.
+        s1 = self.rpc('submit', action='discover', payload=json.dumps(dict(revision=1)))
+        self.assertIn('id', s1)
+        self.assertEqual(self.rpc('submit', action='discover', payload=json.dumps(dict(revision=1)))['error'], 'busy')
+        r1 = self.rpc('submit', action='radio-list', payload=json.dumps(dict(id='hall')))
+        self.assertIn('id', r1)
+        self.assertEqual(self.rpc('submit', action='radio-list', payload=json.dumps(dict(id='hall')))['error'], 'busy')
+        self.call('web')
+        self.call('web')
+        self.assertEqual(self.rpc('result', id=s1['id'])['state'], 'searching')
+        r1_res = self.rpc('result', id=r1['id'])
+        self.assertEqual(r1_res['state'], 'radios')
+        self.assertEqual(r1_res['id'], 'hall')
 
 
 for _name in dir(Sync):

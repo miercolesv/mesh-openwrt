@@ -51,6 +51,13 @@ case "$1" in
             '') echo "steering $(uci -q get meshsync.local.steering || echo shadow)" ;;
             *) echo 'usage: mesh-sync steering [active|shadow]' >&2; exit 2 ;;
         esac ;;
+    steer-loop)
+        while :; do
+            if [ -f /var/run/mesh-sync/steer ]; then
+                /usr/bin/mesh-sync steer
+            fi
+            sleep 1
+        done ;;
     guard-loop|sync-loop)
         if [ "$1" = guard-loop ]; then job=guard; interval=3
         else job=reconcile; interval=30; fi
@@ -59,9 +66,9 @@ case "$1" in
             if [ "$job" = reconcile ]; then
                 remaining=30
                 while [ "$remaining" -gt 0 ]; do
-                    if [ -f /var/run/mesh-sync/queue ]; then
-                        /usr/bin/mesh-sync web
-                    fi
+                    while [ -f /var/run/mesh-sync/queue ] || [ -n "$(ls -A /var/run/mesh-sync/jobs 2>/dev/null)" ]; do
+                        /usr/bin/mesh-sync web || break
+                    done
                     if [ -f /var/run/mesh-sync/steer ]; then
                         /usr/bin/mesh-sync steer
                     fi

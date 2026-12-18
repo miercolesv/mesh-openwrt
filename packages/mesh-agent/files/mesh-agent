@@ -22,14 +22,15 @@ let active = null;
 if (stream) {
     try {
         if (require('uci').cursor().get('meshsync', 'local', 'steering') === 'active')
-            active = { reports:{}, btm:{}, asked:{}, caps:{}, turn:{}, sent:0, subscribed:{},
-                classes:null, classesMtime:null };
+            active = { reports:{}, btm:{}, asked:{}, caps:{}, turn:{}, sweep:{}, sent:0, subscribed:{},
+                classes:null, classesMtime:null, lastBss:null, lastManaged:null };
     } catch (e) {}
 }
 function msnow() { let t = clock(true); return t[0] * 1000 + int(t[1] / 1000000); }
 function loadClasses() {
     let path = '/var/run/mesh-sync/neighbors.json', st = fs.stat(path);
-    if (!st || st.mtime === active.classesMtime) return;
+    if (!st) { active.classes = null; active.classesMtime = null; return; }
+    if (st.mtime === active.classesMtime) return;
     active.classesMtime = st.mtime;
     try {
         let hint = json(fs.readfile(path));
@@ -55,16 +56,24 @@ function opclass(freq) {
     return 124;
 }
 function own(bss, managed) {
-    let now = msnow(), radios = [], stations = [];
+    let now = msnow(), radios = [], stations = [], live = {};
+    for (let mac in keys(active.reports)) {
+        let seen = active.reports[mac];
+        for (let id, r in seen) {
+            let age = now - r.at;
+            if (age < 0 || age > 15000) delete seen[id];
+        }
+        if (!length(keys(seen))) delete active.reports[mac];
+    }
     for (let b in bss) {
         if (!managed[b.dev] || b.status !== 'ENABLED') continue;
         push(radios, { bssid:b.bssid, encryption:managed[b.dev] });
         for (let c in (b.clients || [])) {
+            live[c.mac] = true;
             if (!c.authorized || length(stations) >= 64) continue;
             let reports = [], seen = active.reports[c.mac] || {};
             for (let id, r in seen) {
                 let age = now - r.at;
-                if (age < 0 || age > 15000) { delete seen[id]; continue; }
                 if (length(reports) < 16) push(reports, { bssid:id, age, rcpi:r.rcpi });
             }
             let t = active.btm[c.mac], reply = t && now - t.at > 0 && now - t.at <= 15000;
@@ -73,12 +82,18 @@ function own(bss, managed) {
                 token:reply ? t.token : null });
         }
     }
-    for (let mac in keys(active.reports))
-        if (!length(keys(active.reports[mac]))) delete active.reports[mac];
+    for (let mac in keys(active.caps)) if (!live[mac]) delete active.caps[mac];
+    for (let mac in keys(active.asked)) if (!live[mac] && now - active.asked[mac] > 60000) delete active.asked[mac];
+    for (let mac in keys(active.turn)) if (!live[mac]) delete active.turn[mac];
+    for (let mac in keys(active.sweep)) if (!live[mac]) delete active.sweep[mac];
+    for (let mac in keys(active.btm)) {
+        let t = active.btm[mac];
+        if (!live[mac] && (!t || now - t.at > 15000 || now - t.at < 0)) delete active.btm[mac];
+    }
     return { available:true, steering:'active', radios, stations };
 }
-// One beacon request per weak, capable station every ten seconds and at most
-// one request per second from this AP. Active scan where supported, else passive.
+// Sweep all relevant operating classes for each weak, capable station once per
+// ten seconds, paced at most one request per second across the AP.
 function measure(bss, managed, conn) {
     let now = msnow();
     if (now - active.sent < 1000) return;
@@ -86,11 +101,18 @@ function measure(bss, managed, conn) {
         if (!managed[b.dev] || b.status !== 'ENABLED') continue;
         for (let c in (b.clients || [])) {
             let caps = active.caps[c.mac];
-            if (!c.authorized || c.signal_dbm == null || c.signal_dbm > -65 || !(caps?.modes & 0x30) ||
-                now - (active.asked[c.mac] || 0) < 10000) continue;
+            let pending = active.sweep[c.mac] || 0;
+            if (!c.authorized || c.signal_dbm == null || c.signal_dbm > -65 || !(caps?.modes & 0x30)) continue;
+            if (!pending && now - (active.asked[c.mac] || 0) < 10000) continue;
             let list = classes(b.frequency_mhz, c.signal_dbm), i = (active.turn[c.mac] || 0) % length(list);
             active.turn[c.mac] = i + 1;
-            active.asked[c.mac] = active.sent = now;
+            if (!pending) {
+                active.asked[c.mac] = now;
+                active.sweep[c.mac] = length(list) > 1 ? length(list) - 1 : 0;
+            } else {
+                active.sweep[c.mac] = pending - 1;
+            }
+            active.sent = now;
             try {
                 conn.call('hostapd.' + b.dev, 'rrm_beacon_req', { addr:c.mac, mode:(caps.modes & 0x20) ? 1 : 0,
                     op_class:list[i], channel:0, duration:50, ssid:b.ssid });
@@ -330,6 +352,8 @@ function snapshot() {
                             try { active.sub.subscribe(obj); active.subscribed[obj] = true; } catch (e) {}
                         }
                     }
+                    active.lastBss = data.bss;
+                    active.lastManaged = managed;
                     measure(data.bss, managed, bus);
                 } else
                     data.roam = observations(data.bss, managed, get);
@@ -373,14 +397,19 @@ function emit(line) {
     if (fs.stdout.write(line + '\n') != length(line) + 1 || !fs.stdout.flush()) exit(1);
 }
 if (active) {
-    // Event loop: notifications arrive between the five-second snapshots.
+    // Event loop: notifications and 1s paced beacon sweeps run between 5s snapshots.
     let uloop = require('uloop');
     uloop.init();
     active.conn = require('ubus').connect();
     active.sub = active.conn.subscriber(notified, function(id) { active.subscribed = {}; });
     loadClasses();
     signal('TERM', 'default');
-    let timer;
+    let mTimer, timer;
+    mTimer = uloop.timer(1000, function() {
+        if (active.lastBss && active.lastManaged)
+            measure(active.lastBss, active.lastManaged, active.conn);
+        mTimer.set(1000);
+    });
     timer = uloop.timer(1, function() {
         emit(sprintf('%J', snapshot()));
         timer.set(5000);

@@ -11,17 +11,19 @@
 set -eu
 
 usage() {
-    echo "usage: $0 [--controller] [--restart] [--no-luci] ADDRESS" >&2
+    echo "usage: $0 [--controller] [--restart] [--no-luci] [--allow-unverified] ADDRESS" >&2
     exit 2
 }
 controller=0
 restart=0
 luci=1
+allow_unverified=0
 while [ $# -gt 1 ]; do
     case "$1" in
         --controller) controller=1 ;;
         --restart) restart=1 ;;
         --no-luci) luci=0 ;;
+        --allow-unverified) allow_unverified=1 ;;
         *) usage ;;
     esac
     shift
@@ -41,12 +43,21 @@ if [ -z "$version" ]; then
     done
 fi
 : "${version:=0.9.0-r1}"
+case "$version" in ''|*[!A-Za-z0-9._+-]*)
+    echo "invalid package version: $version" >&2
+    exit 2 ;;
+esac
 names='mesh-agent mesh-sync'
 [ "$luci" = 1 ] && names="$names luci-app-mesh-ap"
 [ "$controller" = 1 ] && names="$names mesh-controller luci-app-mesh"
 
+if [ ! -f "$dir/SHA256SUMS" ] && [ "$allow_unverified" != 1 ]; then
+    echo "missing $dir/SHA256SUMS (pass --allow-unverified to install local unsigned builds without checksums)" >&2
+    exit 1
+fi
+
 if command -v sha256sum >/dev/null 2>&1; then sum='sha256sum'; else sum='shasum -a 256'; fi
-files=''
+set --
 remote=''
 for name in $names; do
     file="$name-$version.apk"
@@ -57,11 +68,11 @@ for name in $names; do
     }
     if [ -f "$dir/SHA256SUMS" ]; then
         hash=$(cd "$dir" && $sum "$file" | cut -d' ' -f1)
-        grep -qx "$hash  $file" "$dir/SHA256SUMS" || { echo "checksum mismatch: $file" >&2; exit 1; }
+        grep -qxF "$hash  $file" "$dir/SHA256SUMS" || { echo "checksum mismatch: $file" >&2; exit 1; }
     else
-        echo "warning: no SHA256SUMS next to the packages; check them against your own build" >&2
+        echo "warning: installing $file without SHA256SUMS (--allow-unverified)" >&2
     fi
-    files="$files $dir/$file"
+    set -- "$@" "$dir/$file"
     remote="$remote /tmp/$file"
 done
 
@@ -69,8 +80,7 @@ target=$node
 case "$node" in *@*) ;; *) target="root@$node" ;; esac
 
 # scp -O uses the legacy protocol, because the routers have no sftp server.
-# shellcheck disable=SC2086 # $files holds one word per package path
-scp -O $files "$target:/tmp/"
+scp -O "$@" "$target:/tmp/"
 cmd="apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted$remote"
 [ "$restart" = 1 ] && cmd="$cmd && { [ -z \"\$(uci -q get meshsync.local.id)\" ] || /etc/init.d/meshsync restart; }"
 cmd="$cmd && apk info -v | grep -E '^(mesh-|luci-app-mesh)'"

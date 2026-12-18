@@ -160,8 +160,7 @@ return view.extend({
         async function run(action, data) {
             if (busy) return;
             busy = true;
-            const buttons = content.querySelectorAll('button');
-            buttons.forEach(b => b.disabled = true);
+            content.querySelectorAll('button').forEach(b => b.disabled = true);
             notify('Waiting for the controller…');
             try {
                 const request = submit(action, JSON.stringify({ ...data, revision:model.revision }));
@@ -197,7 +196,7 @@ return view.extend({
             } catch (e) { notify('Controller response — ' + e.message, true); }
             finally {
                 busy = false;
-                buttons.forEach(b => b.disabled = false);
+                content.querySelectorAll('button').forEach(b => b.disabled = false);
                 if (action === 'discover' || action === 'probe') await refresh(false);
             }
         }

@@ -14,7 +14,8 @@ rm -rf "$out" "$out.zip"
 mkdir -p "$out"
 cp dist/*-"$release".apk docs/GUIDE.md docs/INSTALL.md docs/UPGRADE.md tools/install-node.sh tools/roam_probe.py \
     tools/walk_report.py tools/sanitize.py "$out/"
-(cd "$out" && sha256sum -- * | sed 's#^\([0-9a-f]*\) \*#\1  #' > SHA256SUMS)
+(cd "$out" && sha256sum -- * | sed 's#^\([0-9a-f]*\) \*#\1  #') > "$out.SHA256SUMS"
+mv "$out.SHA256SUMS" "$out/SHA256SUMS"
 (cd dist && python3 - "mesh-$version" <<'EOF'
 import sys, zipfile, pathlib
 root = pathlib.Path(sys.argv[1])

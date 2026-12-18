@@ -101,12 +101,15 @@ function collect() {
 function request(now, mac, src, dst, from, to, cands, fallback) {
     let old;
     try { old = json(fs.readfile(queue)); } catch (e) {}
-    if (old && now - old.at <= 3) return;
+    if (old && now - old.at <= 3) return false;
     let payload = { at:now, revision, mac, src, dst, from, to };
     if (type(cands) == 'array' && length(cands) > 1) payload.candidates = slice(cands, 0, 3);
     if (fallback) payload.fallback = true;
     let body = sprintf('%J', payload);
-    if (fs.writefile(queue + '.tmp', body) == length(body)) fs.rename(queue + '.tmp', queue);
+    if (fs.writefile(queue + '.tmp', body) == length(body) && fs.rename(queue + '.tmp', queue))
+        return true;
+    fs.unlink(queue + '.tmp');
+    return false;
 }
 
 // Deco-inspired adaptive tightening + ASUS sticky-client freeze on failed steer.
@@ -206,11 +209,13 @@ function station(now, mac, r, c, radios, prof, rule) {
         m.pending.responded = true;
     }
     if (m.pending && now - m.pending.at > 10) {
-        event(now, mac, 'no move observed', m.node, m.pending.node);
-        if (live && steering === 'active') recordFailure(m, now, c.signal, prof);
+        if (m.accepted == null) {
+            event(now, mac, 'no move observed', m.node, m.pending.node);
+            if (live && steering === 'active') recordFailure(m, now, c.signal, prof);
+        }
         m.pending = null;
     }
-    if (m.accepted && now - m.accepted > 10) {
+    if (m.accepted != null && now - m.accepted > 10) {
         if (!moved && now - m.at <= 12) {
             event(now, mac, 'accepted without observed move', m.node, null);
             recordFailure(m, now, c.signal, prof);
@@ -218,6 +223,10 @@ function station(now, mac, r, c, radios, prof, rule) {
         m.accepted = null;
     }
     if (!m.id || moved || now - m.at > 12 || r.node.seq < m.seq || r.freq !== m.freq) {
+        if (m.seq != null && r.node.seq < m.seq) {
+            m.response = null;
+            m.responseToken = null;
+        }
         m.signal = [];
         m.weak = m.loaded = 0;
         m.pairs = {};
@@ -389,15 +398,16 @@ function station(now, mac, r, c, radios, prof, rule) {
                 let qualifying = filter(pool, x => x.streak >= prof.samples && x.gain >= x.reqGain);
                 let targets = map(slice(qualifying, 0, 3), x => ({ dst:x.id, to:x.node }));
                 let bssids = map(targets, x => x.dst);
-                event(now, mac, live && steering === 'active' ? 'transition requested' : row.reason,
-                    m.node, best.node);
-                m.pending = { at:now, from:m.node, to:best.id, node:best.node, candidates:bssids,
-                    token:null, responded:false };
-                m.suggested = best.id;
-                m.suggestAt = now;
-                if (c.signal != null && m.prevRssi == null) m.prevRssi = c.signal;
-                if (live && steering === 'active')
-                    request(now, mac, r.bssid, best.id, m.node, best.node, targets, usingFallback);
+                if (!live || steering !== 'active' ||
+                    request(now, mac, r.bssid, best.id, m.node, best.node, targets, usingFallback)) {
+                    event(now, mac, live && steering === 'active' ? 'transition requested' : row.reason,
+                        m.node, best.node);
+                    m.pending = { at:now, from:m.node, to:best.id, node:best.node, candidates:bssids,
+                        token:null, responded:false };
+                    m.suggested = best.id;
+                    m.suggestAt = now;
+                    if (c.signal != null && m.prevRssi == null) m.prevRssi = c.signal;
+                }
             }
         }
     }

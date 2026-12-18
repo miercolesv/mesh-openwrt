@@ -384,3 +384,53 @@ class Roam(unittest.TestCase):
             self.assertIn('BTM no response', kinds)
             self.assertIn('no move observed', kinds)
             self.assertEqual(rows[-1]['clients'][0]['reason'], 'refusal backoff')
+
+    def test_accepted_without_move_single_penalty_and_busy_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / 'steer'
+            script = Path(tmp) / 'roam'
+            script.write_text(SCRIPT.read_text().replace("let live = false, steering = 'shadow';",
+                                                         "let live = true, steering = 'active';")
+                              .replace('/var/run/mesh-sync/steer', str(queue)))
+            cmd = [os.getenv('UCODE', 'ucode')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', os.environ['UCLIB'] + '/*.so']
+            # 1) Active steer accepted (code=0) without move must penalize only once (not both
+            #    'no move observed' and 'accepted without observed move').
+            frames = [frame(i) for i in range(3)]
+            f3 = frame(3, code=0)  # accepted at t=115 (obs.age=100 -> accepted=115)
+            f4 = frame(4)
+            f4['now'] = 123
+            f4['nodes']['flint']['seen'] = 123
+            f4['nodes']['flint']['seq'] = 123000
+            f5 = frame(5)
+            f5['now'] = 127
+            f5['nodes']['flint']['seen'] = 127
+            f5['nodes']['flint']['seq'] = 127000
+            r = subprocess.run(cmd + [script, 'replay'],
+                               input=''.join(json.dumps(f) + '\n' for f in [*frames, f3, f4, f5]),
+                               text=True, capture_output=True, check=True, timeout=5)
+            rows = list(map(json.loads, r.stdout.splitlines()))
+            kinds = [h['kind'] for h in rows[-1]['history']]
+            self.assertIn('BTM accepted', kinds)
+            self.assertIn('accepted without observed move', kinds)
+            self.assertNotIn('no move observed', kinds)
+            # Single penalty: normal thresh -70 -> -71, min_gain 6 -> 7 (not -72 / 8).
+            c = rows[-1]['clients'][0]
+            self.assertEqual((c['thresh'], c['min_gain']), (-71, 7))
+
+            # 2) Busy steer slot must not record a phantom pending steer or failure penalty.
+            queue.write_text(json.dumps(dict(at=110, mac='02:00:00:00:99:99')))
+            f_later = frame(4)
+            f_later['now'] = 123
+            f_later['nodes']['flint']['seen'] = 123
+            f_later['nodes']['flint']['seq'] = 123000
+            r2 = subprocess.run(cmd + [script, 'replay'],
+                                input=''.join(json.dumps(f) + '\n' for f in [*frames, f_later]),
+                                text=True, capture_output=True, check=True, timeout=5)
+            rows2 = list(map(json.loads, r2.stdout.splitlines()))
+            kinds2 = [h['kind'] for h in rows2[-1]['history']]
+            self.assertNotIn('transition requested', kinds2)
+            self.assertNotIn('no move observed', kinds2)
+            self.assertEqual((rows2[-1]['clients'][0]['thresh'], rows2[-1]['clients'][0]['min_gain']), (-70, 6))
+

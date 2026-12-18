@@ -101,21 +101,42 @@ function submit(req) {
     if (type(data) != 'object' || (!isRadio && type(data.revision) != 'int')) return { error:'invalid-input' };
     if (uci.cursor().get('meshsync','local','controller') != '1') return { error:'controller-only' };
     if (!fs.stat(run)) return { error:'start-meshsync' };
-    if (fs.stat(run + 'queue')) return { error:'busy' };
+    let jobsDir = run + 'jobs';
+    fs.mkdir(jobsDir, 0700);
+    let lk = fs.open(run + 'submit.lock', 'a', 0600);
+    if (!lk || !lk.lock('x')) { if (lk) lk.close(); return { error:'busy' }; }
+    let lane = isRadio ? 'radio' : 'sync';
+    let existing = filter(fs.lsdir(jobsDir) || [], f => match(f, /\.json$/) && substr(f, 0, length(lane) + 1) === lane + '-');
+    if (length(existing) || (!isRadio && fs.stat(run + 'queue'))) {
+        lk.close();
+        return { error:'busy' };
+    }
     let id = trim(fs.readfile('/proc/sys/kernel/random/uuid'));
+    if (!match(id, /^[a-zA-Z0-9_-]{1,64}$/)) { lk.close(); return { error:'queue-failed' }; }
     let body = sprintf('%J', { id, action:args.action, data, at:clock(true)[0] });
-    let path = run + 'queue.tmp';
-    if (fs.writefile(path, body) != length(body) || !fs.chmod(path, 0600) ||
-        !fs.rename(path, run + 'queue')) {
+    let path = jobsDir + '/' + lane + '-' + id + '.tmp';
+    let f = fs.open(path, 'w', 0600);
+    let written = f ? f.write(body) : -1;
+    if (f) f.close();
+    if (written != length(body) || !fs.chmod(path, 0600) ||
+        !fs.rename(path, jobsDir + '/' + lane + '-' + id + '.json')) {
         fs.unlink(path);
+        lk.close();
         return { error:'queue-failed' };
     }
+    lk.close();
     return { id };
 }
 function result(req) {
-    let reply = read(run + 'reply');
-    if (reply && reply.id === req.args.id) return reply.result;
-    return { state:fs.stat(run + 'queue') ? 'running' : 'expired' };
+    let id = req.args.id;
+    if (type(id) != 'string' || !match(id, /^[a-zA-Z0-9_-]{1,64}$/)) return { state:'expired' };
+    let reply = read(run + 'replies/' + id + '.json');
+    if (reply && reply.id === id) return reply.result;
+    let legacy = read(run + 'reply');
+    if (legacy && legacy.id === id) return legacy.result;
+    if (fs.stat(run + 'jobs/sync-' + id + '.json') || fs.stat(run + 'jobs/radio-' + id + '.json') ||
+        fs.stat(run + 'jobs/' + id + '.json') || fs.stat(run + 'queue')) return { state:'running' };
+    return { state:'expired' };
 }
 // Make this router the controller: monitoring entry, two restricted SSH
 // keys, controller flag and the baseline profile from its first Wi-Fi target.
