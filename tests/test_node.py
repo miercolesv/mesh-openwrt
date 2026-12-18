@@ -140,11 +140,12 @@ class Node(unittest.TestCase):
         self.assertEqual(self.rpc('survey', dev='phy9-ap0')['error'], 'invalid-interface')
         self.assertEqual(self.rpc('survey', dev='phy1-ap0;id')['error'], 'invalid-interface')
         self.assertEqual(self.rpc('survey', dev='phy1-ap0')['state'], 'started')
+        calls = self.d / 'calls'
         for _ in range(50):
-            if 'survey phy1-ap0 --yes' in (self.d / 'calls').read_text():
+            if calls.exists() and 'survey phy1-ap0 --yes' in calls.read_text():
                 break
             time.sleep(0.1)
-        self.assertIn('survey phy1-ap0 --yes', (self.d / 'calls').read_text())
+        self.assertIn('survey phy1-ap0 --yes', calls.read_text())
 
     def test_leave(self):
         self.rpc('configure', id='hall', targets=['wifinet2'])
