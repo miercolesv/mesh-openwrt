@@ -57,8 +57,8 @@ APK=$HOME/mesh-host/bin/apk tools/build-apk.sh && tools/bundle.sh
 Check the LuCI views in headless Chromium at both desktop (`1280px`) and mobile (`375px`) viewports:
 
 ```sh
-python3 tools/preview.py --port 8765 &
-python3 tools/check-ui.py http://127.0.0.1:8765
+python3 tools/preview.py
+python3 tools/check-ui.py
 ```
 
 ### Real OpenWrt 25.12.6 QEMU/KVM integration tests

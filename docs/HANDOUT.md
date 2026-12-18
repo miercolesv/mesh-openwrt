@@ -26,7 +26,7 @@ The Flint 2 routes traffic, runs the controller and provides Wi-Fi. All three Cu
 | `floor1` | First floor · Cudy WR3000H | Direct to Flint (2.5 Gbps) | `wifinet2`, `wifinet3` |
 | `attic` | Attic · Cudy WR3000H | Direct to Flint or cascaded via `floor1` | Inspect locally before enrollment |
 
-Only the main dual-band network is shared. Keep each node's hidden emergency SSID (and any guest/IoT networks) outside sync. **Never copy the Flint's section list to the Cudys** — each AP picks its own sections on **Network → Mesh node** (or via `mesh-sync targets`).
+Only the main dual-band network is shared. Keep each node's hidden emergency SSID (and any guest/IoT networks) outside sync. **Never copy the Flint's section list to the Cudys** — each AP picks its own sections on **Network → Mesh node** (or via `uci add_list meshsync.local.target=...`).
 
 Check uplink speeds in **Status → Mesh topology → Overview** before each walk test. If a gigabit cable drops to 100 Mbps, the 0.8.0 roaming engine automatically penalizes that AP (`+6 dB` harder to enter, `-2 dB` easier to leave), and **Network → Mesh Wi-Fi → Apply** can update recorded wiring if you move a cable.
 
