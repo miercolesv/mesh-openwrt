@@ -96,9 +96,10 @@ Raise the version in tools/build-apk.sh, or run with --bump to raise -rN." ;;
     while blocker=$(stale "$base-r$rel"); do rel=$((rel + 1)); done
     sed -i "s/^version=$version\$/version=$base-r$rel/" tools/build-apk.sh
     sed -i "s/^: \"\${version:=$version}\"\$/: \"\${version:=$base-r$rel}\"/" tools/install-node.sh
-    grep -q "^version=$base-r$rel\$" tools/build-apk.sh &&
-        grep -q "^: \"\${version:=$base-r$rel}\"\$" tools/install-node.sh ||
+    if ! { grep -q "^version=$base-r$rel\$" tools/build-apk.sh &&
+        grep -q "^: \"\${version:=$base-r$rel}\"\$" tools/install-node.sh; }; then
         die "failed to update version to $base-r$rel in build-apk.sh / install-node.sh"
+    fi
     git add tools/build-apk.sh tools/install-node.sh
     git commit -q -m "Release $base-r$rel"
     echo "bumped $version -> $base-r$rel, committed on $(git rev-parse --abbrev-ref HEAD)"
