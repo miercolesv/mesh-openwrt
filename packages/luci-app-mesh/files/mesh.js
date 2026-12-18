@@ -484,7 +484,7 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
 
     box.append(el('h3', '', 'Radio advice & channels'),
         headerBar,
-        table(['AP','Radio','Channel','TX / Country','Busy','Overlap',''], rows.map(({node,radio,cfg,band}) => {
+        table(['AP','Radio','Channel / TX','Busy','Overlap',''], rows.map(({node,radio,cfg,band}) => {
             const peers = radio ? rows.filter(p => p.radio && p.node.id !== node.id &&
                 p.radio.frequency_mhz === radio.frequency_mhz) : [];
             const radioCell = radio
@@ -501,11 +501,16 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
                 ? (cfg.txpower != null ? cfg.txpower + ' dBm'
                     : (cfg.live_txpower != null ? 'auto (' + cfg.live_txpower + ' dBm)' : 'auto'))
                 : null;
-            const txCountry = [txText, cfg?.country].filter(Boolean).join(' · ') || '—';
+            const txCountry = [txText, cfg?.country].filter(Boolean).join(' · ');
+            let chCell = chText;
+            if (txCountry) {
+                chCell = el('div');
+                chCell.append(el('div', '', chText), el('div', '', txCountry));
+            }
             const btn = el('button', 'cbi-button cbi-button-action', 'Edit');
             btn.type = 'button';
             btn.onclick = () => editRadio(node, { radio:cfg?.radio, dev:radio?.dev || cfg?.dev, band }, null, btn, onRefresh);
-            return [node.label, radioCell, chText, txCountry, radio ? display(radio.busy_pct, '%') : '—',
+            return [node.label, radioCell, chCell, radio ? display(radio.busy_pct, '%') : '—',
                 peers.map(p => p.node.label).join(', ') || '—', btn];
         })));
     // Surveys run by an operator with mesh-radio on the AP and streamed by its agent.
