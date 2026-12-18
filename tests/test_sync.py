@@ -732,3 +732,101 @@ class Steering(Sync):
 for _name in dir(Sync):
     if _name.startswith('test_') and _name not in Steering.__dict__:
         setattr(Steering, _name, None)
+
+
+class RadioControl(Sync):
+    """Centralized per-AP channel and bandwidth (htmode) control."""
+
+    def setUp(self):
+        super().setUp()
+        self.trial_setup()
+        for node in ('flint', 'hall', 'floor1'):
+            with (self.base / node / 'meshsync').open('a') as f:
+                f.write(" option steering 'active'\n")
+            w = self.base / node / 'wireless'
+            text = w.read_text()
+            if "option band '5g'" not in text:
+                w.write_text(text.replace("config wifi-device 'radio0'\n",
+                    "config wifi-device 'radio0'\n\toption band '5g'\n\toption channel '36'\n\toption htmode 'HE80'\n\toption country 'PA'\n"))
+            ub = self.base / node / 'ubus.uc'
+            ub.write_text(ub.read_text().replace(
+                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
+                "").replace(
+                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
+                ""))
+            # Add dynamic status hooks for dfs and retry_setup_failed markers.
+            code = ub.read_text()
+            code = code.replace(
+                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
+                "")
+            d = str(self.base / node)
+            code = code.replace(
+                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}};",
+                f"if (obj=='network.wireless') return {{radio0:{{up:!fs.stat('{d}/failradio'),"
+                f"retry_setup_failed:!!fs.stat('{d}/failradio'),"
+                f"interfaces:[{{section:'main', ifname:'phy0-ap0'}}]}}}};"
+            ).replace(
+                "if (method=='get_status') return {status:'ENABLED', bssid, channel:36,\n            freq:5180, ssid:\"Home's 5G\"};",
+                f"if (method=='get_status') return {{status:fs.stat('{d}/dfsradio') ? 'DFS' : 'ENABLED', bssid, channel:36,\n            freq:5180, ssid:\"Home's 5G\"}};"
+            )
+            ub.write_text(code)
+
+    def test_list_and_validation(self):
+        out = json.loads(self.call('radios'))
+        self.assertEqual(out['state'], 'radios')
+        self.assertEqual(out['nodes']['hall']['radios'][0]['htmode'], 'HE80')
+        self.assertEqual(out['nodes']['hall']['radios'][0]['country'], 'PA')
+        self.assertTrue((self.base / 'flint/run/radios-hall.json').exists())
+        # Channel 149 + HE160 and channel 165 + HE80 must be rejected before editing wireless.
+        res1 = json.loads(self.call('radio-set', 'hall', 'radio0', '149', 'HE160'))
+        self.assertEqual(res1['state'], 'invalid-channel-width')
+        res2 = json.loads(self.call('radio-set', 'hall', 'radio0', '165', 'HE80'))
+        self.assertEqual(res2['state'], 'invalid-channel-width')
+        self.assertIn("option channel '36'", (self.base / 'hall/wireless').read_text())
+
+    def test_apply_dfs_and_rollback(self):
+        # Valid change applies and updates cache.
+        res = json.loads(self.call('radio-set', 'hall', 'radio0', '149', 'HE80'))
+        self.assertEqual(res['state'], 'applied')
+        self.assertIn("option channel '149'", (self.base / 'hall/wireless').read_text())
+        self.assertIn("option htmode 'HE80'", (self.base / 'hall/wireless').read_text())
+        cached = json.loads((self.base / 'flint/run/radios-hall.json').read_text())
+        self.assertEqual(cached['radios'][0]['channel'], '149')
+        # Repeating same config is unchanged.
+        same = json.loads(self.call('radio-set', 'hall', 'radio0', '149', 'HE80'))
+        self.assertEqual(same['state'], 'unchanged')
+        # DFS channel entering DFS CAC state is kept (not rolled back).
+        (self.base / 'hall/dfsradio').touch()
+        dfs = json.loads(self.call('radio-set', 'hall', 'radio0', '100', 'HE80'))
+        self.assertEqual(dfs['state'], 'dfs-cac')
+        self.assertIn("option channel '100'", (self.base / 'hall/wireless').read_text())
+        (self.base / 'hall/dfsradio').unlink()
+        # Failed radio start triggers automatic rollback to ch 100.
+        (self.base / 'hall/failradio').touch()
+        rb = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE160'))
+        self.assertEqual(rb['state'], 'rolled-back')
+        self.assertEqual(rb['why'], 'setup-failed')
+        self.assertIn("option channel '100'", (self.base / 'hall/wireless').read_text())
+        self.assertIn("option htmode 'HE80'", (self.base / 'hall/wireless').read_text())
+
+    def test_web_queue_radio(self):
+        import time
+        q = {'id': 'r1', 'action': 'radio-list', 'data': {'id': 'hall'}, 'at': int(time.monotonic())}
+        (self.base / 'flint/run/queue').write_text(json.dumps(q))
+        self.call('web')
+        rep = json.loads((self.base / 'flint/run/reply').read_text())
+        self.assertEqual(rep['result']['state'], 'radios')
+        self.assertEqual(rep['result']['id'], 'hall')
+        q2 = {'id': 'r2', 'action': 'radio-set',
+              'data': {'id': 'hall', 'radio': 'radio0', 'channel': '44', 'htmode': 'HE80'},
+              'at': int(time.monotonic())}
+        (self.base / 'flint/run/queue').write_text(json.dumps(q2))
+        self.call('web')
+        rep2 = json.loads((self.base / 'flint/run/reply').read_text())
+        self.assertEqual(rep2['result']['state'], 'applied')
+        self.assertIn("option channel '44'", (self.base / 'hall/wireless').read_text())
+
+
+for _name in dir(Sync):
+    if _name.startswith('test_') and _name not in RadioControl.__dict__:
+        setattr(RadioControl, _name, None)

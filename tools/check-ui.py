@@ -47,6 +47,16 @@ with sync_playwright() as pw:
         page.click('text=Radio advice')
         page.wait_for_selector('text=Review candidate 5745 MHz')
         assert '1 neighbouring radios' in page.text_content('#app')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#app button:has-text("Edit")').nth(1).click()
+        page.wait_for_selector('#mesh-radio-width')
+        page.select_option('#mesh-radio-width', '160')
+        ch_opts = page.locator('#mesh-radio-channel option').all_text_contents()
+        assert not any('Ch 149' in t for t in ch_opts), ch_opts
+        page.select_option('#mesh-radio-width', '80')
+        page.select_option('#mesh-radio-channel', '149')
+        page.click('#modal button:has-text("Apply")')
+        page.wait_for_selector('text=applied ch 149 (HE80)')
         fixture = dict(node='flint', dev='phy0-ap0', primary=2412, width=20, country='IE',
                        measured=int(time.time()), neighbors=[dict(center=2412, width=20, dbm=-50)],
                        channels=[dict(primary=f, center=f, width=20, allowed=True, dfs=False, busy=b)

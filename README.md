@@ -14,12 +14,12 @@ One controller for every OpenWrt access point in the house. The main router (e.g
 | Set up and add APs | All in LuCI: choose each node's networks, make the router the controller, discover and pair APs with a one-time code. Each AP gets two restricted keys and no shell access. |
 | Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges (with one-click apply), DHCP device names & IPs, per-AP steering mode visibility, clients and airtime. Alerts for slow links, weak clients and APs that aren't serving. |
 | Roam | Shadow mode (default) records what the policy would do while usteer stays in charge. Opt-in active mode makes the controller the only steering authority: APs measure clients with beacon reports, and the controller uses Deco/ASUS-inspired steering (exact BTM dialog correlation, sticky-client freeze, adaptive per-client thresholds, uplink & hop-aware multi-candidate BTM, selectable sensitivity profiles, per-client exclusions/preferred APs, and gentle 5 GHz → 2.4 GHz emergency fallback). |
-| Channels | `mesh-radio survey` measures a radio. LuCI ranks the channels for that AP and never changes them itself. |
+| Channels | Change any AP's channel and bandwidth (20/40/80/160 MHz) centrally from the controller's **Radio advice** tab (or `mesh-sync radio-set`), with live regulatory/block validation and automatic rollback if `hostapd` fails. `mesh-radio survey` measures a radio and ranks alternatives without changing channels automatically. |
 | Diagnose | `mesh-diag` shows radio, hostapd, sync, service and resource state, and is safe to share. |
 
 ## Quick start
 
-From a Linux or macOS computer with OpenSSH, in the extracted release folder (`mesh-0.8.0.zip`):
+From a Linux or macOS computer with OpenSSH, in the extracted release folder (`mesh-0.9.0.zip`):
 
 ```sh
 sh install-node.sh --controller 192.0.2.1   # the router: controller, agent, LuCI
@@ -34,7 +34,7 @@ sh install-node.sh 192.0.2.2                # each AP: agent and sync receiver
 
 The [guide](docs/GUIDE.md) walks through it.
 
-![Mesh node page on an AP, sample data](docs/img/node.png) Upgrading from 0.7.0 or earlier? See [UPGRADE.md](docs/UPGRADE.md).
+![Mesh node page on an AP, sample data](docs/img/node.png) Upgrading from 0.8.0 or earlier? See [UPGRADE.md](docs/UPGRADE.md).
 
 The APKs in the bundle are unsigned development builds, installed with `--allow-untrusted`. Use only packages you built yourself or checked against SHA256SUMS. The package feed below is signed and needs neither.
 
@@ -70,7 +70,7 @@ apk only installs a higher version. Every published release has a new `-rN`, and
 | Guide | Covers |
 | --- | --- |
 | [GUIDE.md](docs/GUIDE.md) | Install and use, start to finish |
-| [UPGRADE.md](docs/UPGRADE.md) | Upgrading to 0.8.0, what changed, rolling back |
+| [UPGRADE.md](docs/UPGRADE.md) | Upgrading to 0.9.0, what changed, rolling back |
 | [INSTALL.md](docs/INSTALL.md) | Detailed install, adding the attic AP, bootstrapping a new house |
 | [STEERING.md](docs/STEERING.md) | Fast-roaming profile and active steering |
 | [RADIO.md](docs/RADIO.md) | Channel surveys and advice |
@@ -112,7 +112,7 @@ PREFIX=$HOME/mesh-host tools/build-host-tools.sh    # libubox, uci, ucode at the
 export PATH=$HOME/mesh-host/bin:$PATH LD_LIBRARY_PATH=$HOME/mesh-host/lib UCLIB=$HOME/mesh-host/lib/ucode
 python3 -m unittest discover -s tests                # mocks only, never contacts a router
 APK=$HOME/mesh-host/bin/apk tools/build-apk.sh       # noarch APKs into dist/
-tools/bundle.sh                                      # dist/mesh-0.8.0.zip
+tools/bundle.sh                                      # dist/mesh-0.9.0.zip
 APK_DIR=dist tools/install-node.sh --controller 192.0.2.1
 ```
 

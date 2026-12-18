@@ -649,6 +649,34 @@ done
 [ "$rf_ok" = 1 ] || fail "streamed v4 channel survey did not appear in meshmon status"
 ok "mesh-radio survey ran on hwsim $flint_if5 and streamed v4 survey to controller"
 
+step "centralized radio channel & bandwidth control (radio-list, invalid 149+160 rejection, live radio-set)"
+rlist_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1"})))')
+rlist_res=$(submit_web radio-list "$rlist_payload")
+echo "$rlist_res" | python3 -c '
+import sys, json
+r = json.load(sys.stdin)
+assert r["state"] == "radios" and r["id"] == "floor1", r
+r1 = next((x for x in r["radios"] if x["radio"] == "radio1"), None)
+assert r1 and r1["band"] == "5g" and r1["htmode"] == "VHT80" and r1["channel"] == "36", r1
+assert any(c["ch"] == 149 for c in r1["channels"]), r1
+' || fail "radio-list floor1 failed: $rlist_res"
+bad_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1","radio":"radio1","channel":"149","htmode":"VHT160"})))')
+bad_res=$(submit_web radio-set "$bad_payload")
+echo "$bad_res" | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["state"]=="invalid-channel-width", r' || \
+    fail "expected invalid-channel-width for 149+VHT160: $bad_res"
+set_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1","radio":"radio1","channel":"149","htmode":"VHT40"})))')
+set_res=$(submit_web radio-set "$set_payload")
+echo "$set_res" | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["state"]=="applied" and r["live_channel"]==149, r' || \
+    fail "centralized radio-set floor1 failed: $set_res"
+vm flint "ubus call meshmon status" | python3 -c '
+import sys, json
+by = {n["id"]: n for n in json.load(sys.stdin)["nodes"]}
+rc = by["floor1"].get("radio_cfg") or []
+r1 = next((x for x in rc if x["radio"] == "radio1"), None)
+assert r1 and r1["channel"] == "149" and r1["htmode"] == "VHT40", rc
+' || fail "radio_cfg not exposed in meshmon status after radio-set"
+ok "centralized radio control verified: rejected 149+VHT160, moved floor1 radio1 to ch 149 VHT40 live"
+
 step "real mesh-diag & secret-redaction check on all 3 routers"
 for n in flint hall floor1; do
     diag=$(vm "$n" "mesh-diag")
@@ -673,8 +701,9 @@ curl -fsS "http://127.0.0.1:$LUCI_FLINT/luci-static/resources/view/status/mesh.j
 curl -fsS "http://127.0.0.1:$LUCI_FLINT/luci-static/resources/view/network/mesh.js" > "$WORK/manage.js"
 curl -fsS "http://127.0.0.1:$LUCI_FLINT/luci-static/resources/view/network/mesh-node.js" > "$WORK/node.js"
 grep -q 'editClientRule' "$WORK/mesh.js" || fail "mesh.js not served"
+grep -q 'openRadioModal' "$WORK/mesh.js" || fail "mesh.js radio modal not served"
 grep -q 'editAP' "$WORK/manage.js" || fail "manage.js not served"
 grep -q 'survey_error' "$WORK/node.js" || fail "node.js not served"
-ok "all 3 LuCI 0.8.0 view scripts served cleanly by real OpenWrt uhttpd"
+ok "all 3 LuCI 0.9.0 view scripts served cleanly by real OpenWrt uhttpd"
 
 printf '\nPASS: 3-router real OpenWrt %s mesh integration test (%s)\n' "$RELEASE" "$VERSION"

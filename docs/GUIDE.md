@@ -1,4 +1,4 @@
-# mesh-openwrt 0.8.0: install and use guide
+# mesh-openwrt 0.9.0: install and use guide
 
 17 December 2026 · OpenWrt 25.12.6
 
@@ -19,7 +19,7 @@ You need:
 - LuCI on every node for the setup pages (standard on OpenWrt images). An AP without LuCI can be set up from the command line instead; `install-node.sh --no-luci` skips the page there.
 - A wired computer for administration, so a Wi-Fi reload cannot cut you off.
 - A Linux or macOS computer with OpenSSH (`ssh`, `scp`) and root key or password login to each router. Python 3 only for the optional walk-test tools.
-- The mesh-0.8.0.zip bundle: five APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
+- The mesh-0.9.0.zip bundle: five APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
 
 Save a private backup of each router first (System → Backup / Flash firmware). Backups and /etc/mesh-sync can hold Wi-Fi keys, so never post them.
 
@@ -212,7 +212,7 @@ In active mode the controller is the only steering authority. Each AP asks its w
 
 The default is shadow mode: decisions are recorded, nothing is sent, and usteer stays in charge.
 
-**Before enabling:** all nodes on 0.8.0, fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
+**Before enabling:** all nodes on 0.9.0 (or 0.8.0+), fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
 
 **Enable** on the Flint and on every AP that takes part: open **Network → Mesh node** and select **Switch to active steering** (or run `mesh-sync steering active`).
 
@@ -234,13 +234,13 @@ This re-enables usteer if it was enabled before. Select **Reconnect streams** on
 
 Captures contain device addresses. Run them through `python3 sanitize.py` before sharing.
 
-## Channel surveys
+## Channels and surveys
 
-A survey measures every channel for one radio. LuCI then ranks the alternatives. Nothing changes your channels automatically.
+From **Status → Mesh topology → Radio advice** on the Flint you can change any enrolled AP's channel and bandwidth (20 / 40 / 80 / 160 MHz) centrally: select **Edit** next to any radio, pick the width and an allowed channel (invalid channel/width combos such as ch 149 at 160 MHz are filtered out automatically, and DFS channels are marked), and select **Apply**. If `hostapd` fails to come up, the AP automatically rolls back to its previous radio settings. CLI equivalent on the Flint: `mesh-sync radios` and `mesh-sync radio-set <node> <radio> <ch|auto> <htmode>`.
 
-On the AP, off-peak, one radio at a time: open **Network → Mesh node**, go to **Channel survey** and select **Survey** next to the radio. From the command line: `mesh-radio list`, then `mesh-radio survey phy1-ap0 --yes`.
+To measure interference first, run a survey on the AP, off-peak, one radio at a time: open **Network → Mesh node**, go to **Channel survey** and select **Survey** next to the radio. From the command line: `mesh-radio list`, then `mesh-radio survey phy1-ap0 --yes`.
 
-The survey streams to the Flint for 15 minutes. Open **Status → Mesh topology → Radio advice**. Under **Measured surveys** each survey ends with **Hold** or **Review candidate … MHz**, followed by its table.
+The survey streams to the Flint for 15 minutes. Open **Status → Mesh topology → Radio advice**. Under **Measured surveys** each survey ends with **Hold** or **Review candidate … MHz** (with an **Apply ch N** shortcut button), followed by its table.
 
 | Column | Meaning |
 | --- | --- |
@@ -248,7 +248,7 @@ The survey streams to the Flint for 15 minutes. Open **Status → Mesh topology 
 | Weighted overlap | How much neighbouring radios cover the block; stronger signals count more |
 | Cost | 0.5 × busy + 0.4 × overlap, plus 0.10 for changing. Lower is better |
 
-Advice changes only when the best block is at least 0.10 better and nothing else ties with it. DFS channels are listed but not suggested. To act on a candidate, change the channel for that radio in Network → Wireless on that AP. Let it settle, then survey the other APs again before changing them. Supported widths: 20 MHz on 2.4 GHz, and 20 to 160 MHz on 5 GHz.
+Advice changes only when the best block is at least 0.10 better and nothing else ties with it. DFS channels are listed but not suggested automatically. Change one AP at a time, let it settle, then survey the other APs again before changing them. Supported widths for surveys: 20 MHz on 2.4 GHz, and 20 to 160 MHz on 5 GHz.
 
 ## Troubleshooting
 

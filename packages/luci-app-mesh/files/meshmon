@@ -139,6 +139,27 @@ function status() {
                     n.sync = { revision:info.revision, state:info.state, age:now - info.at,
                         missing:reasons(info.missing) };
             } catch (e) {}
+            try {
+                let rc = json(fs.readfile('/var/run/mesh-sync/radios-' + id + '.json'));
+                if (type(rc?.radios) == 'array') {
+                    let list = [];
+                    for (let r in slice(rc.radios, 0, 8)) {
+                        if (type(r?.radio) != 'string' || !match(r.radio, /^[a-zA-Z0-9_]{1,32}$/)) continue;
+                        push(list, {
+                            radio:r.radio,
+                            band:r.band === '2g' || r.band === '5g' ? r.band : null,
+                            channel:type(r.channel) == 'string' ? r.channel : null,
+                            htmode:type(r.htmode) == 'string' ? r.htmode : null,
+                            width:type(r.width) == 'int' ? r.width : null,
+                            family:type(r.family) == 'string' ? r.family : 'HE',
+                            country:type(r.country) == 'string' ? r.country : null,
+                            dev:type(r.dev) == 'string' ? r.dev : null,
+                            status:type(r.status) == 'string' ? r.status : null
+                        });
+                    }
+                    if (length(list)) n.radio_cfg = list;
+                }
+            } catch (e) {}
         }
         try {
             let s = json(fs.readfile('/var/run/meshmon/' + id + '.json'));

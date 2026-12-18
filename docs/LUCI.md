@@ -1,4 +1,4 @@
-# LuCI pages and permissions · 0.8.0
+# LuCI pages and permissions · 0.9.0
 
 `mesh-openwrt` provides three native LuCI views using the installed OpenWrt theme with no custom stylesheets:
 
@@ -17,7 +17,7 @@ Polls `meshmon.status` (and `meshmon.roaming` on the Roaming tab) every 3 second
 - **Topology:** Shows every node's configured path, uplink port and negotiated speed, reporting status (`online`, `partial`, `stale`, `waiting`), steering mode (`active`/`shadow`), sync result, and alerts (`Below N Mbps`, `Uplink down`, `Check uplink port`, `Weak signal`, `Roaming paused`). Select any node to inspect its radios, 30-sample airtime sparklines, Ethernet links, and connected stations. **Learned wired paths** compares Linux bridge FDB evidence against saved wiring and offers a one-click **Apply** button when they differ.
 - **Clients:** Combined client list across all reporting APs sorted weakest RSSI first, showing DHCP hostnames and IPs (from `/tmp/dhcp.leases`), PHY TX/RX rates, and active steering rules. Select **Rule** on any device to give it a friendly name, disable mesh steering, or pin a preferred AP.
 - **Roaming:** Shows shadow or active mode, steering-mode mismatch warnings, **Sensitivity** profile selector (`Sensitive` / `Normal` / `Lazy`), **Reconnect streams** button, per-client decisions with adaptive limits (`T / D`) and `2.4G fallback` tags, submitted transition requests, and recent outcomes.
-- **Radio advice:** Shows co-channel APs, streamed `mesh-radio` surveys (up to 15 minutes old), and local JSON upload comparison. Never changes channels automatically.
+- **Radio advice:** Shows every AP's radios (including channel, `htmode`/MHz width, busy%, co-channel overlap, and any down/`no-hostapd` radios), a **Refresh radios** button, and an **Edit** button per radio to change channel and bandwidth centrally with live regulatory/block filtering and automatic rollback. Also shows streamed `mesh-radio` surveys (with one-click **Apply ch N** for better candidates) and local JSON upload comparison. Never changes channels automatically.
 
 ## Network → Mesh Wi-Fi
 
@@ -44,4 +44,4 @@ Polls `meshmon.status` (and `meshmon.roaming` on the Roaming tab) every 3 second
 - `luci-app-mesh-admin`: `meshsync.summary` (read) and `meshsync.submit`, `meshsync.result`, `meshsync.setup`, `meshsync.edit_node`, `meshsync.client_rule`, `meshsync.set_roam`, `meshsync.reconnect` (write).
 - `luci-app-mesh-ap`: `meshnode.status`, `meshnode.diag` (read) and `meshnode.configure`, `meshnode.pair`, `meshnode.steering`, `meshnode.survey`, `meshnode.leave` (write).
 
-Long-running sync jobs (`preview`, `publish`, `rollback`, `probe`, `enroll`, `discover`, `close`, `remove`) execute asynchronously in the `meshsync` controller worker so radio reloads never block `rpcd`.
+Long-running sync jobs (`preview`, `publish`, `rollback`, `probe`, `enroll`, `discover`, `close`, `remove`, `radio-list`, `radio-set`) execute asynchronously in the `meshsync` controller worker so radio reloads never block `rpcd`.

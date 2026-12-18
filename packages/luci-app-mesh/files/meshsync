@@ -93,11 +93,12 @@ function summary() {
 }
 function submit(req) {
     let args = req.args;
-    if (index(['preview','publish','rollback','probe','enroll','discover','close','remove'], args.action) < 0 ||
+    let isRadio = args.action === 'radio-list' || args.action === 'radio-set';
+    if (index(['preview','publish','rollback','probe','enroll','discover','close','remove','radio-list','radio-set'], args.action) < 0 ||
         type(args.payload) != 'string' || length(args.payload) > 2048) return { error:'invalid-input' };
     let data;
     try { data = json(args.payload); } catch (e) { return { error:'invalid-input' }; }
-    if (type(data) != 'object' || type(data.revision) != 'int') return { error:'invalid-input' };
+    if (type(data) != 'object' || (!isRadio && type(data.revision) != 'int')) return { error:'invalid-input' };
     if (uci.cursor().get('meshsync','local','controller') != '1') return { error:'controller-only' };
     if (!fs.stat(run)) return { error:'start-meshsync' };
     if (fs.stat(run + 'queue')) return { error:'busy' };

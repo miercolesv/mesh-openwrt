@@ -102,6 +102,9 @@ const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',con
         {revision:2,action:'publish',ssid:'Home',encryption:'psk2+ccmp'}]};
 for (const n of nodes) Object.assign(n,{enrolled:n.id!=='attic',host:n.id+'.lan',
     live_steering:n.steering||null, roam_disabled:false,
+    radio_cfg:(n.radios||[]).map((r,idx)=>({radio:'radio'+idx,band:r.frequency_mhz<3000?'2g':'5g',
+        channel:String(r.channel),htmode:r.frequency_mhz<3000?'HE20':'HE80',
+        width:r.frequency_mhz<3000?20:80,family:'HE',country:'PA',dev:r.dev,status:'serving'})),
     sync:n.id==='attic'?null:{revision:2,state:'verified',age:4}});
 nodes[1].observed = {state:'inferred',parent:'flint',parent_port:'lan1',port:'eth0',mismatch:true};
 nodes[1].sync = {revision:2,state:'inactive',age:4,missing:[{section:'wifinet3',why:'radio-down'}]};
@@ -160,6 +163,19 @@ const rpc={declare:({object,method})=>async(...args)=>{
         if(action==='discover'){
             discovery={seconds:180,offers:[{id:'newap',host:'192.0.2.34',session:'fixture'}]};
             pending={state:'searching'};
+        }else if(action==='radio-list'){
+            const ch2=[1,2,3,4,5,6,7,8,9,10,11,12,13].map(c=>({ch:c,freq:2407+5*c,dfs:false}));
+            const ch5=[36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165]
+                .map(c=>({ch:c,freq:5000+5*c,dfs:c>=52&&c<=144}));
+            const n=nodes.find(x=>x.id===data.id)||nodes[0];
+            const list=(n.radio_cfg||[]).map(c=>({...c,
+                channels:c.band==='2g'?ch2:ch5, widths:c.band==='2g'?[20,40]:[20,40,80,160]}));
+            pending=data.id?{state:'radios',id:n.id,radios:list}:{state:'radios',nodes:{}};
+        }else if(action==='radio-set'){
+            const n=nodes.find(x=>x.id===data.id);
+            const c=n?.radio_cfg?.find(x=>x.radio===data.radio);
+            if(c){c.channel=data.channel;c.htmode=data.htmode;c.width=Number(data.htmode.replace(/[^0-9]+/,''));}
+            pending={state:'applied',id:data.id,radio:data.radio,channel:data.channel,htmode:data.htmode};
         }else if(['preview','probe'].includes(action)) {
             discovery={seconds:0,offers:[]};
             pending={state:'review',token:'sample',key_changed:!!data.key,checks:[

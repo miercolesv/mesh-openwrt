@@ -1,4 +1,4 @@
-# Install mesh-openwrt 0.8.0 on OpenWrt 25.12
+# Install mesh-openwrt 0.9.0 on OpenWrt 25.12
 
 Choose the path that matches your router. A new AP can join an existing controller without resetting the house.
 
@@ -44,9 +44,9 @@ An AP whose settings match the profile but whose target interface is not serving
 | Controller (Flint 2) | `mesh-agent`, `mesh-sync`, `luci-app-mesh-ap`, `mesh-controller`, `luci-app-mesh` |
 | Each wired AP (Cudy AX3000) | `mesh-agent`, `mesh-sync`, `luci-app-mesh-ap` (omit `luci-app-mesh-ap` with `--no-luci` if LuCI is not installed) |
 
-### Option A — From `mesh-0.8.0.zip`
+### Option A — From `mesh-0.9.0.zip`
 
-Extract `mesh-0.8.0.zip` (five APKs, guides, workstation tools, and `SHA256SUMS`). From the extracted folder on Linux or macOS (replace the example addresses):
+Extract `mesh-0.9.0.zip` (five APKs, guides, workstation tools, and `SHA256SUMS`). From the extracted folder on Linux or macOS (replace the example addresses):
 
 ```sh
 sh install-node.sh --controller 192.0.2.1   # Flint 2 (add --restart if upgrading)

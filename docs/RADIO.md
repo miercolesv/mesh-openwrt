@@ -1,6 +1,28 @@
-# Channel surveys and advice · 0.8.0
+# Centralized radio channels and surveys · 0.9.0
 
-`mesh-radio` measures one AP radio and streams the result to the controller. LuCI then compares the eligible channels for that AP using the cost function in the [radio advice section](TRIAL.md#radio-advice). Nothing changes channel, width or power automatically.
+You can inspect and change every enrolled AP's **channel and bandwidth (20 / 40 / 80 / 160 MHz)** centrally from the controller, and run `mesh-radio` channel surveys to compare interference before choosing channels. Nothing changes channel, width or power automatically without your action.
+
+## Change channel and bandwidth from the controller
+
+Open **LuCI → Status → Mesh topology → Radio advice** on the controller:
+
+1. Select **Refresh radios** (if widths aren't shown yet) to pull current `channel`, `htmode`, country, and any down-radio status from every enrolled AP.
+2. Select **Edit** next to any AP radio (including a down/`no-hostapd` radio so you can fix a bad setting centrally).
+3. Choose **Width (MHz)** and **Channel**.
+   - The modal queries the AP's active `nl80211` regulatory table live and hides invalid channel/width combinations (for example, channel 149–165 are automatically hidden when 160 MHz is selected, and channel 165 is hidden above 20 MHz).
+   - DFS channels (and 160 MHz blocks spanning DFS channels such as 36–64) are clearly marked `· DFS` with a ~60 s radar-check notice.
+4. Select **Apply**. The AP validates the block against its regulatory domain, atomically updates `/etc/config/wireless`, reloads the radio, and waits up to 10 seconds for `hostapd`:
+   - **`applied`** — radio is serving on the new channel and width (and in active steering mode, 802.11k neighbor reports are refreshed across all APs automatically).
+   - **`dfs-cac`** — `hostapd` accepted the config and started a DFS radar check (~60 s).
+   - **`rolled-back`** — if `hostapd` fails to start, the AP restores its previous `/etc/config/wireless` automatically.
+
+**Over SSH (on the controller):**
+
+```sh
+mesh-sync radios                              # list managed radios on all enrolled APs
+mesh-sync radios floor1                       # list managed radios on one AP
+mesh-sync radio-set floor1 radio1 149 HE80    # set channel & htmode (use 'auto' for auto channel)
+```
 
 ## Run a survey
 
@@ -24,12 +46,12 @@ The output omits SSIDs and BSSIDs. The file is kept in RAM under `/var/run/mesh-
 - **Neighbouring radios** come from the scan results: primary, centre and width from the HT, VHT and HE operation elements, and signal in dBm. Several SSIDs from one radio count once. Our own BSSs are excluded. Other mesh APs are included, because they compete for the same airtime.
 - One candidate per block: the current primary for the current block, otherwise the quietest sub-channel.
 
-Supported: 20 MHz on 2.4 GHz and 20–160 MHz on 5 GHz. 6 GHz and 2.4 GHz at 40 MHz are refused.
+Supported for surveys: 20 MHz on 2.4 GHz and 20–160 MHz on 5 GHz. 6 GHz and 2.4 GHz at 40 MHz are refused by `mesh-radio survey`.
 
-## Read the advice
+## Read and apply survey advice
 
-Under **LuCI → Status → Mesh topology → Radio advice**, **Measured surveys** shows each fresh survey with a ranked table. Cost is 50% busy fraction plus 40% weighted overlap, plus 0.10 for changing. The page holds the current channel unless the best block is at least 0.10 better and no other block ties with it. Change one AP, wait for it to settle, then survey the others again before acting on their advice. Neighbouring APs react to your change too.
+Under **LuCI → Status → Mesh topology → Radio advice**, **Measured surveys** shows each fresh survey with a ranked table. Cost is 50% busy fraction plus 40% weighted overlap, plus 0.10 for changing. The page holds the current channel unless the best block is at least 0.10 better and no other block ties with it. When a candidate beats the current channel, select **Apply ch N** next to the recommendation to open the Edit radio dialog pre-selected to that channel. Change one AP, wait for it to settle, then survey the others again before acting on their advice.
 
 ## Evidence
 
-The survey ran on an emulated OpenWrt 25.12.6 router with `mac80211_hwsim` radios, and is exercised end-to-end across a 3-router OpenWrt 25.12.6 QEMU/KVM mesh (`tests/mesh-vm.sh`). Real hostapd beacons were parsed as an 80 MHz neighbour on 5745/5775 MHz, the regulatory flags matched the US domain, a second survey with per-dwell counters returned the same blocks, and the streamed v4 survey reached `ubus call meshmon status`. Not yet measured on hardware: mt76 counter behaviour on the Flint 2 and Cudy AX3000 radios, and the client-visible gap during a scan.
+Centralized `radio-list` / `radio-set` (including `149 + VHT160` rejection and live `floor1` 5 GHz channel/width switching) and `mesh-radio survey` v4 streaming are verified end-to-end across a 3-router OpenWrt 25.12.6 QEMU/KVM mesh (`tests/mesh-vm.sh`) with `mac80211_hwsim` radios and `nl80211`. Not yet measured on hardware: `mt76` survey counter behaviour on the Flint 2 and Cudy AX3000 radios, and client-visible scan gap.

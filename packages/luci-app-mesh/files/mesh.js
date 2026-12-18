@@ -13,6 +13,20 @@ const saveClientRule = rpc.declare({ object:'meshsync', method:'client_rule',
     params:['mac','name','steer','prefer'], reject:true });
 const setRoamProfile = rpc.declare({ object:'meshsync', method:'set_roam', params:['profile'], reject:true });
 const reconnectStreams = rpc.declare({ object:'meshsync', method:'reconnect', reject:true });
+const syncSubmit = rpc.declare({ object:'meshsync', method:'submit', params:['action','payload'], reject:true });
+const syncResult = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
+
+async function runSync(action, payload) {
+    const r = await syncSubmit(action, JSON.stringify(payload || {}));
+    if (r?.error) throw Error(r.error);
+    if (!r?.id) throw Error('queue-failed');
+    for (let i = 0; i < 60; i++) {
+        await new Promise(ok => setTimeout(ok, 500));
+        const res = await syncResult(r.id);
+        if (res?.state && res.state !== 'running') return res;
+    }
+    throw Error('timeout');
+}
 
 function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -215,11 +229,171 @@ function rankSurvey(s, nodes, now) {
     return { scores, choice:change ? best.primary : current.primary, change };
 }
 
-function showSurvey(box, survey, nodes, title) {
+const BLOCKS_5G = {
+    40: [[36,40],[44,48],[52,56],[60,64],[100,104],[108,112],[116,120],[124,128],[132,136],[140,144],[149,153],[157,161]],
+    80: [[36,40,44,48],[52,56,60,64],[100,104,108,112],[116,120,124,128],[132,136,140,144],[149,153,157,161]],
+    160: [[36,40,44,48,52,56,60,64],[100,104,108,112,116,120,124,128]]
+};
+
+function blockChannels(band, ch, width) {
+    if (band === '2g') return [ch];
+    if (width === 20) return [ch];
+    const list = BLOCKS_5G[width];
+    return list ? (list.find(b => b.includes(ch)) || null) : null;
+}
+
+function validChannelsFor(info, width) {
+    const byCh = new Map((info.channels || []).map(c => [c.ch, c]));
+    const out = [];
+    for (const c of info.channels || []) {
+        const blk = blockChannels(info.band, c.ch, width);
+        if (!blk) continue;
+        if (info.band === '5g') {
+            if (!blk.every(s => byCh.has(s))) continue;
+            const dfs = blk.some(s => byCh.get(s)?.dfs);
+            out.push({ ch:c.ch, freq:c.freq, dfs });
+        } else {
+            if (width === 40 && !byCh.has(c.ch + 4) && !byCh.has(c.ch - 4)) continue;
+            out.push({ ch:c.ch, freq:c.freq, dfs:false });
+        }
+    }
+    return out;
+}
+
+function openRadioModal(node, info, preChannel, onDone) {
+    const family = info.family || 'HE';
+    const widths = (info.widths && info.widths.length) ? info.widths : (info.band === '2g' ? [20, 40] : [20, 40, 80]);
+    const wSel = el('select', 'cbi-input-select');
+    wSel.id = 'mesh-radio-width';
+    for (const w of widths) {
+        const o = el('option', '', w + ' MHz (' + family + w + ')');
+        o.value = String(w);
+        wSel.append(o);
+    }
+    wSel.value = String(widths.includes(info.width) ? info.width : widths[widths.length - 1]);
+
+    const cSel = el('select', 'cbi-input-select');
+    cSel.id = 'mesh-radio-channel';
+    const note = el('p', 'alert-message warning');
+    note.style.display = 'none';
+
+    function syncChannels(wanted) {
+        const w = Number(wSel.value);
+        const list = validChannelsFor(info, w);
+        cSel.replaceChildren();
+        const autoOpt = el('option', '', 'Auto');
+        autoOpt.value = 'auto';
+        cSel.append(autoOpt);
+        for (const c of list) {
+            const o = el('option', '', 'Ch ' + c.ch + ' (' + c.freq + ' MHz' + (c.dfs ? ' · DFS' : '') + ')');
+            o.value = String(c.ch);
+            o.dataset.dfs = c.dfs ? '1' : '0';
+            cSel.append(o);
+        }
+        const pick = wanted != null ? String(wanted) : cSel.value;
+        cSel.value = [...cSel.options].some(o => o.value === pick) ? pick : 'auto';
+        updateNote();
+    }
+    function updateNote() {
+        const opt = cSel.selectedOptions[0];
+        if (opt?.dataset?.dfs === '1') {
+            note.textContent = 'DFS channel: 5 GHz will pause ~60s for radar check before clients reconnect.';
+            note.style.display = '';
+        } else {
+            note.style.display = 'none';
+        }
+    }
+    wSel.onchange = () => syncChannels(cSel.value);
+    cSel.onchange = updateNote;
+    syncChannels(preChannel != null ? String(preChannel) : (info.channel || 'auto'));
+
+    const row = (labelText, field) => {
+        const d = el('div', 'cbi-value');
+        d.append(el('label', 'cbi-value-title', labelText), el('div', 'cbi-value-field', ''));
+        d.lastChild.append(field);
+        return d;
+    };
+    const meta = [info.radio, info.band === '2g' ? '2.4 GHz' : '5 GHz',
+        info.country ? 'country ' + info.country : null,
+        info.status ? 'status: ' + info.status : null].filter(Boolean).join(' · ');
+    const statusP = el('p', '', 'Changing channel or width briefly interrupts clients on this radio. If hostapd fails to start, the AP rolls back automatically.');
+    const save = el('button', 'btn cbi-button cbi-button-action', 'Apply');
+    const cancel = el('button', 'btn cbi-button', 'Cancel');
+    cancel.onclick = ui.hideModal;
+    save.onclick = async () => {
+        save.disabled = cancel.disabled = true;
+        save.textContent = 'Applying…';
+        try {
+            const htmode = family + wSel.value;
+            const res = await runSync('radio-set', {
+                id:node.id, radio:info.radio, channel:cSel.value, htmode
+            });
+            ui.hideModal();
+            if (res.state === 'applied')
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': applied ch ' + cSel.value + ' (' + htmode + ').'), 'info');
+            else if (res.state === 'dfs-cac')
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': DFS radar check started on ch ' + cSel.value + ' (' + htmode + ', ~60s).'), 'info');
+            else if (res.state === 'unchanged')
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': already on ch ' + cSel.value + ' (' + htmode + ').'), 'info');
+            else if (res.state === 'rolled-back')
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': rolled back (' + (res.why || 'failed to start') + ').'), 'danger');
+            else
+                ui.addNotification(null, el('p', '', 'Radio change failed: ' + (res.state || 'error')), 'danger');
+            if (onDone) onDone();
+        } catch (e) {
+            save.disabled = cancel.disabled = false;
+            save.textContent = 'Apply';
+            ui.addNotification(null, el('p', '', 'Radio change failed: ' + e.message), 'danger');
+        }
+    };
+    const actions = el('div', 'right');
+    actions.append(cancel, ' ', save);
+    ui.showModal('Edit radio · ' + node.label, [
+        el('p', '', meta),
+        row('Width (MHz)', wSel),
+        row('Channel', cSel),
+        note,
+        statusP,
+        actions
+    ]);
+}
+
+async function editRadio(node, matchRadio, preChannel, btn, onDone) {
+    const prevText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '…'; }
+    try {
+        const res = await runSync('radio-list', { id:node.id });
+        if (res.state !== 'radios' || !Array.isArray(res.radios) || !res.radios.length)
+            throw Error(res.state || 'no-radios');
+        const info = res.radios.find(r =>
+            (matchRadio.radio && r.radio === matchRadio.radio) ||
+            (matchRadio.dev && r.dev === matchRadio.dev) ||
+            (matchRadio.band && r.band === matchRadio.band)) || res.radios[0];
+        openRadioModal(node, info, preChannel, onDone);
+    } catch (e) {
+        ui.addNotification(null, el('p', '', 'Could not read radios from ' + node.label + ': ' + e.message), 'danger');
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = prevText; }
+    }
+}
+
+function showSurvey(box, survey, nodes, title, onRefresh) {
     try {
         const result = rankSurvey(survey, nodes, Math.floor(Date.now()/1000));
+        const summaryP = el('p', '', (result.change ? 'Review candidate ' : 'Hold ') + result.choice + ' MHz');
+        if (result.change && onRefresh) {
+            const n = nodes.find(x => x.id === survey.node);
+            if (n) {
+                const band = result.choice < 3000 ? '2g' : '5g';
+                const ch = band === '2g' ? Math.round((result.choice - 2407) / 5) : Math.round((result.choice - 5000) / 5);
+                const applyBtn = el('button', 'cbi-button cbi-button-action', 'Apply ch ' + ch);
+                applyBtn.type = 'button';
+                applyBtn.onclick = () => editRadio(n, { dev:survey.dev, band }, ch, applyBtn, onRefresh);
+                summaryP.append(' ', applyBtn);
+            }
+        }
         box.append(el('h4', '', title || (survey.node + ' · ' + survey.dev + ' · ' + survey.country + ' · ' + survey.width + ' MHz')),
-            el('p', '', (result.change ? 'Review candidate ' : 'Hold ') + result.choice + ' MHz'),
+            summaryP,
             table(['Primary MHz','Busy','Weighted overlap','Cost'], result.scores.map(c =>
                 [c.primary, c.busy + '%', c.overlap.toFixed(2), c.cost.toFixed(3)])));
     } catch (e) {
@@ -228,15 +402,63 @@ function showSurvey(box, survey, nodes, title) {
     }
 }
 
-function advice(box, nodes, survey, setSurvey) {
-    const radios = [];
-    for (const node of nodes) for (const radio of node.radios || []) radios.push({node,radio});
-    box.append(el('h3', '', 'Radio advice'),
-        el('p', '', 'Shared primary frequencies are a reason to measure. Width, signal and airtime determine actual overlap.'),
-        table(['AP','Interface','Channel','MHz','Busy','Same primary on'], radios.map(({node,radio}) => {
-            const peers = radios.filter(p => p.node.id !== node.id && p.radio.frequency_mhz === radio.frequency_mhz);
-            return [node.label, radio.dev, radio.channel, radio.frequency_mhz, display(radio.busy_pct, '%'),
-                peers.map(p => p.node.label).join(', ') || '—'];
+function advice(box, nodes, survey, setSurvey, onRefresh) {
+    const rows = [];
+    for (const node of nodes) {
+        const usedCfg = new Set();
+        for (const radio of node.radios || []) {
+            const band = radio.frequency_mhz < 3000 ? '2g' : '5g';
+            const cfg = (node.radio_cfg || []).find(c =>
+                (c.dev && (radio.devices || [radio.dev]).includes(c.dev)) || c.band === band);
+            if (cfg) usedCfg.add(cfg.radio);
+            rows.push({ node, radio, cfg, band });
+        }
+        for (const cfg of node.radio_cfg || []) {
+            if (usedCfg.has(cfg.radio)) continue;
+            rows.push({ node, radio:null, cfg, band:cfg.band });
+        }
+    }
+    const headerBar = el('p', '');
+    headerBar.append(el('span', '', 'Manage per-AP channel and bandwidth (MHz) centrally, or compare surveys below. '));
+    const refBtn = el('button', 'cbi-button cbi-button-neutral', 'Refresh radios');
+    refBtn.type = 'button';
+    refBtn.onclick = async () => {
+        refBtn.disabled = true;
+        refBtn.textContent = 'Refreshing…';
+        try {
+            const res = await runSync('radio-list', {});
+            if (res.state !== 'radios') throw Error(res.state || 'failed');
+            ui.addNotification(null, el('p', '', 'Radio settings refreshed from enrolled APs.'), 'info');
+            if (onRefresh) onRefresh();
+        } catch (e) {
+            ui.addNotification(null, el('p', '', 'Refresh failed: ' + e.message), 'danger');
+        } finally {
+            refBtn.disabled = false;
+            refBtn.textContent = 'Refresh radios';
+        }
+    };
+    headerBar.append(refBtn);
+
+    box.append(el('h3', '', 'Radio advice & channels'),
+        headerBar,
+        table(['AP','Radio','Channel','Busy','Overlap',''], rows.map(({node,radio,cfg,band}) => {
+            const peers = radio ? rows.filter(p => p.radio && p.node.id !== node.id &&
+                p.radio.frequency_mhz === radio.frequency_mhz) : [];
+            const radioCell = radio
+                ? (radio.dev + ' · ' + radio.frequency_mhz + ' MHz')
+                : el('span', 'label warning', (cfg.radio || 'radio') + ' · ' + (cfg.status || 'down'));
+            let chText;
+            if (radio) {
+                const uciCh = cfg?.channel === 'auto' ? 'auto (' + radio.channel + ')' : String(radio.channel);
+                chText = cfg?.htmode ? uciCh + ' · ' + cfg.htmode : uciCh;
+            } else {
+                chText = (cfg.channel || '—') + (cfg.htmode ? ' · ' + cfg.htmode : '');
+            }
+            const btn = el('button', 'cbi-button cbi-button-action', 'Edit');
+            btn.type = 'button';
+            btn.onclick = () => editRadio(node, { radio:cfg?.radio, dev:radio?.dev || cfg?.dev, band }, null, btn, onRefresh);
+            return [node.label, radioCell, chText, radio ? display(radio.busy_pct, '%') : '—',
+                peers.map(p => p.node.label).join(', ') || '—', btn];
         })));
     // Surveys run by an operator with mesh-radio on the AP and streamed by its agent.
     const live = [];
@@ -249,10 +471,10 @@ function advice(box, nodes, survey, setSurvey) {
         const measured = Math.floor(Date.now()/1000) - s.age_s - (n.age || 0);
         showSurvey(box, { ...s, node:n.id, measured }, nodes,
             n.label + ' · ' + s.dev + ' · ' + (s.country || '—') + ' · ' + s.width + ' MHz · ' +
-            (s.age_s + (n.age || 0)) + 's old · ' + s.neighbors.length + ' neighbouring radios');
+            (s.age_s + (n.age || 0)) + 's old · ' + s.neighbors.length + ' neighbouring radios', onRefresh);
     }
     box.append(el('h3', '', 'Compare a measured survey'),
-        el('p', '', 'Local JSON only. Check allowed channels and width against the AP first. DFS blocks are excluded. This page cannot change channels.'));
+        el('p', '', 'Local JSON only. Check allowed channels and width against the AP first. DFS blocks are excluded.'));
     const input = el('input', 'cbi-input-file');
     input.type = 'file';
     input.accept = '.json';
@@ -266,7 +488,7 @@ function advice(box, nodes, survey, setSurvey) {
     };
     box.append(input);
     if (!survey) return box.append(el('p', '', 'Hold current channels until comparable measurements are available.'));
-    showSurvey(box, survey, nodes);
+    showSurvey(box, survey, nodes, null, onRefresh);
 }
 
 function roaming(box, data, nodes, onRefresh) {
@@ -379,7 +601,7 @@ return view.extend({
                 content.append(el('p', '', 'Configure /etc/config/meshmon and start meshmon.'));
                 return;
             }
-            if (mode === 'Radio advice') return advice(content, nodes, survey, s => { survey = s; draw(); });
+            if (mode === 'Radio advice') return advice(content, nodes, survey, s => { survey = s; draw(); }, refresh);
             if (mode === 'Roaming') return roaming(content, shadow, nodes, refresh);
             if (mode === 'Clients') {
                 content.append(el('h3', '', 'Connected clients'),

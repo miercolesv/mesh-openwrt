@@ -393,6 +393,269 @@ function neighborAgent(q, s) {
     return { state:'neighbors-set', interfaces:set, neighbors:length(list) };
 }
 
+// Per-AP radio channel & width (htmode) control. Only manages wifi-device
+// sections backing at least one managed target. Rejects invalid channel/width
+// blocks (e.g. ch 149 + HE160) and rolls back automatically if hostapd fails.
+const CH_2G = [1,2,3,4,5,6,7,8,9,10,11,12,13];
+const CH_5G = [36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,144,149,153,157,161,165];
+const BLOCKS_5G = {
+    '40': [[36,40],[44,48],[52,56],[60,64],[100,104],[108,112],[116,120],[124,128],[132,136],[140,144],[149,153],[157,161]],
+    '80': [[36,40,44,48],[52,56,60,64],[100,104,108,112],[116,120,124,128],[132,136,140,144],[149,153,157,161]],
+    '160': [[36,40,44,48,52,56,60,64],[100,104,108,112,116,120,124,128]]
+};
+function radioFreq(band, ch) {
+    if (band === '2g') return ch == 14 ? 2484 : 2407 + 5 * ch;
+    return 5000 + 5 * ch;
+}
+function radioBlock(band, ch, width) {
+    if (band === '2g') {
+        if (index(CH_2G, ch) < 0) return null;
+        if (width === 20) return [ch];
+        if (width === 40) return [ch];
+        return null;
+    }
+    if (band === '5g') {
+        if (width === 20) return index(CH_5G, ch) >= 0 ? [ch] : null;
+        let list = BLOCKS_5G['' + width];
+        if (!list) return null;
+        for (let b in list) if (index(b, ch) >= 0) return b;
+        return null;
+    }
+    return null;
+}
+function radioWiphyInfo(band, dev) {
+    let nl;
+    try { nl = require('nl80211'); } catch (e) { return null; }
+    let C = nl?.const;
+    if (!C) return null;
+    function nlReq(cmd, flags, attrs) {
+        try { return nl.request(cmd, flags, attrs); } catch (e) { return null; }
+    }
+    let wiphy = null;
+    if (dev) {
+        for (let i in (nlReq(C.NL80211_CMD_GET_INTERFACE, C.NLM_F_DUMP, {}) || []))
+            if (i.ifname === dev && type(i.wiphy) == 'int') { wiphy = i.wiphy; break; }
+        if (wiphy == null) {
+            let m = match(dev, /^phy([0-9]+)-/);
+            if (m) wiphy = int(m[1]);
+        }
+    }
+    let phys = nlReq(C.NL80211_CMD_GET_WIPHY, C.NLM_F_DUMP,
+        wiphy != null ? { wiphy, split_wiphy_dump:true } : { split_wiphy_dump:true });
+    if (type(phys) == 'object') phys = [phys];
+    if (type(phys) != 'array') return null;
+    let targetBand = band === '2g' ? 2 : 5, chosen = null, freqs = {};
+    for (let p in phys) {
+        let found = {};
+        for (let b in (p?.wiphy_bands || [])) {
+            for (let f in (b?.freqs || [])) {
+                if (type(f?.freq) != 'int') continue;
+                let fb = f.freq < 3000 ? 2 : f.freq < 5925 ? 5 : 6;
+                if (fb !== targetBand) continue;
+                let ch = fb == 2 ? (f.freq == 2484 ? 14 : int((f.freq - 2407) / 5)) : int((f.freq - 5000) / 5);
+                found[ch] = { ch, freq:f.freq, ok:!f.disabled && !(f.no_ir && !f.radar), dfs:!!f.radar };
+            }
+        }
+        if (length(keys(found))) { chosen = p; freqs = found; break; }
+    }
+    if (!chosen) return null;
+    let reg = nlReq(C.NL80211_CMD_GET_REG, 0, type(chosen.wiphy) == 'int' ? { wiphy:chosen.wiphy } : {}) ||
+        nlReq(C.NL80211_CMD_GET_REG, 0, {});
+    let country = type(reg?.reg_alpha2) == 'string' ? reg.reg_alpha2 : null;
+    let has160 = false;
+    if (band === '5g') {
+        for (let b in (chosen.wiphy_bands || [])) {
+            if (type(b?.vht_capa) == 'int' && ((b.vht_capa >> 2) & 3) > 0) has160 = true;
+            for (let it in (b?.iftype_data || []))
+                if (type(it?.he_cap_phy) == 'array' && length(it.he_cap_phy) > 0 && (it.he_cap_phy[0] & 0x08))
+                    has160 = true;
+        }
+    }
+    return { freqs, country, has160 };
+}
+function radioManagedDevices(c) {
+    let devs = {}, order = [];
+    for (let name in (type(cfg.target) == 'array' ? cfg.target : [])) {
+        let s = c.get_all('wireless', name);
+        if (!s || !valid(s.device, /^[a-zA-Z0-9_]+$/)) continue;
+        if (!devs[s.device]) {
+            devs[s.device] = { radio:s.device, targets:[] };
+            push(order, s.device);
+        }
+        push(devs[s.device].targets, name);
+    }
+    return { devs, order };
+}
+function radioStatus(bus, radioName, targets) {
+    let wireless = bus?.call('network.wireless', 'status', {}) || {};
+    let r = wireless[radioName];
+    let dev = null, live_channel = null, live_freq = null, st = 'down';
+    if (!r) return { dev, live_channel, live_freq, status:'down', retry_failed:false };
+    if (r.disabled) return { dev, live_channel, live_freq, status:'disabled', retry_failed:false };
+    if (r.pending) st = 'pending';
+    else if (!r.up) st = 'down';
+    else {
+        st = 'no-interface';
+        let anyDfs = false, allEnabled = true, seen = 0;
+        for (let net in (r.interfaces || [])) {
+            if (index(targets, net.section) < 0) continue;
+            seen++;
+            if (!net.ifname) { allEnabled = false; st = 'no-interface'; continue; }
+            if (!dev) dev = net.ifname;
+            let b = bus.call('hostapd.' + net.ifname, 'get_status', {});
+            if (type(b?.status) != 'string') { allEnabled = false; st = 'no-hostapd'; }
+            else if (b.status === 'ENABLED') {
+                if (live_channel == null && type(b.channel) == 'int') live_channel = b.channel;
+                if (live_freq == null && type(b.freq) == 'int') live_freq = b.freq;
+            } else if (b.status === 'DFS') {
+                anyDfs = true; allEnabled = false;
+                if (live_channel == null && type(b.channel) == 'int') live_channel = b.channel;
+                if (live_freq == null && type(b.freq) == 'int') live_freq = b.freq;
+            } else {
+                allEnabled = false;
+                st = substr('hostapd-' + lc(replace(b.status, /[^A-Za-z0-9]+/g, '-')), 0, 32);
+            }
+        }
+        if (seen > 0) {
+            if (allEnabled) st = 'serving';
+            else if (anyDfs && st === 'no-interface') st = 'dfs';
+            else if (anyDfs && (st === 'serving' || st === 'dfs')) st = 'dfs';
+        }
+    }
+    return { dev, live_channel, live_freq, status:st, retry_failed:!!r.retry_setup_failed };
+}
+function radioStage(radioName, channel, htmode, before) {
+    let dir = run + 'stage';
+    fs.mkdir(dir, 0700);
+    fs.mkdir(dir + '/delta', 0700);
+    write(dir + '/wireless', before);
+    let c = uci.cursor(dir, dir + '/delta', dir + '/empty');
+    ensure(c.get('wireless', radioName) == 'wifi-device', 'unknown-radio');
+    ensure(c.set('wireless', radioName, 'channel', channel), 'stage-failed');
+    ensure(c.set('wireless', radioName, 'htmode', htmode), 'stage-failed');
+    ensure(c.commit('wireless'), 'stage-failed');
+    let check = uci.cursor(dir, dir + '/delta', dir + '/empty');
+    ensure(check.get('wireless', radioName, 'channel') === channel &&
+        check.get('wireless', radioName, 'htmode') === htmode, 'verify-stage');
+    let next = fs.readfile(dir + '/wireless');
+    ensure(length(next) > 0, 'empty-stage');
+    return next;
+}
+function radioAgent(q, s) {
+    let c = uci.cursor();
+    let managed = radioManagedDevices(c), devs = managed.devs, order = managed.order;
+    let bus = require('ubus').connect();
+    ensure(bus, 'no-ubus');
+    if (q.phase === 'list') {
+        let out = [];
+        for (let rname in order) {
+            let d = c.get_all('wireless', rname);
+            if (!d || d['.type'] != 'wifi-device') continue;
+            let band = d.band;
+            if (band != '2g' && band != '5g') {
+                let ch = int(d.channel || 0);
+                band = ch >= 36 ? '5g' : '2g';
+            }
+            let st = radioStatus(bus, rname, devs[rname].targets);
+            let hm = type(d.htmode) == 'string' ? d.htmode : null;
+            let m = hm ? match(hm, /^(HT|VHT|HE|EHT)(20|40|80|160)$/) : null;
+            let family = m ? m[1] : (band === '5g' ? 'HE' : 'HE');
+            let width = m ? int(m[2]) : null;
+            let info = radioWiphyInfo(band, st.dev);
+            let channels = [];
+            if (info) {
+                let base = band === '2g' ? CH_2G : CH_5G;
+                for (let ch in base) {
+                    let f = info.freqs[ch];
+                    if (f && f.ok) push(channels, { ch, freq:f.freq, dfs:f.dfs });
+                }
+            } else {
+                let base = band === '2g' ? CH_2G : CH_5G;
+                for (let ch in base)
+                    push(channels, { ch, freq:radioFreq(band, ch), dfs:(band === '5g' && ch >= 52 && ch <= 144) });
+            }
+            let widths = band === '2g' ? [20, 40] : [20, 40, 80];
+            if (band === '5g' && (width === 160 || !info || info.has160)) {
+                // Only offer 160 MHz if at least one full 160 MHz block is allowed.
+                let okMap = {};
+                for (let item in channels) okMap[item.ch] = true;
+                for (let blk in BLOCKS_5G['160']) {
+                    let allOk = true;
+                    for (let ch in blk) if (!okMap[ch]) allOk = false;
+                    if (allOk) { push(widths, 160); break; }
+                }
+            }
+            push(out, { radio:rname, band, channel:type(d.channel) == 'string' ? d.channel : 'auto',
+                htmode:hm, width, family, country:type(d.country) == 'string' ? d.country : (info?.country ?? null),
+                dev:st.dev, live_channel:st.live_channel, live_freq:st.live_freq, status:st.status,
+                channels, widths });
+        }
+        return { state:'radios', radios:out };
+    }
+    ensure(q.phase === 'set', 'invalid-radio-op');
+    ensure(!s.pending, 'pending');
+    clean(c);
+    ensure(valid(q.radio, /^[a-zA-Z0-9_]+$/) && devs[q.radio], 'unknown-radio');
+    let d = c.get_all('wireless', q.radio);
+    ensure(d && d['.type'] == 'wifi-device', 'unknown-radio');
+    let band = d.band;
+    if (band != '2g' && band != '5g') {
+        let ch = int(d.channel || 0);
+        band = ch >= 36 ? '5g' : '2g';
+    }
+    ensure(band === '2g' || band === '5g', 'unsupported-band');
+    let hm = match(q.htmode || '', /^(HT|VHT|HE|EHT)(20|40|80|160)$/);
+    ensure(hm && type(q.htmode) == 'string', 'invalid-htmode');
+    let width = int(hm[2]);
+    ensure((band === '2g' && (width === 20 || width === 40)) ||
+        (band === '5g' && index([20, 40, 80, 160], width) >= 0), 'invalid-htmode');
+    ensure(type(q.channel) == 'string' && (q.channel === 'auto' || match(q.channel, /^[0-9]{1,3}$/)), 'invalid-channel');
+    let chStr = q.channel;
+    let curSt = radioStatus(bus, q.radio, devs[q.radio].targets);
+    if (chStr !== 'auto') {
+        let ch = int(chStr);
+        let blk = radioBlock(band, ch, width);
+        ensure(blk != null, 'invalid-channel-width');
+        let info = radioWiphyInfo(band, curSt.dev);
+        if (info) {
+            if (band === '5g') {
+                for (let sub in blk) ensure(info.freqs[sub]?.ok, 'channel-not-allowed');
+            } else {
+                ensure(info.freqs[ch]?.ok, 'channel-not-allowed');
+                if (width === 40)
+                    ensure((ch <= 9 && info.freqs[ch + 4]?.ok) || (ch >= 5 && info.freqs[ch - 4]?.ok),
+                        'channel-not-allowed');
+            }
+        }
+    }
+    if (d.channel === chStr && d.htmode === q.htmode && (curSt.status === 'serving' || curSt.status === 'dfs'))
+        return { state:'unchanged', radio:q.radio, channel:chStr, htmode:q.htmode,
+            live_channel:curSt.live_channel, live_freq:curSt.live_freq };
+    let before = fs.readfile(wireless);
+    ensure(before, 'read-wireless');
+    let after = radioStage(q.radio, chStr, q.htmode, before);
+    ensure(before === fs.readfile(wireless), 'concurrent-edit');
+    write(wireless, after);
+    reload();
+    let last = { status:'down', live_channel:null, live_freq:null };
+    for (let i = 0; i < 10; i++) {
+        sleep(1000);
+        last = radioStatus(bus, q.radio, devs[q.radio].targets);
+        if (last.status === 'serving')
+            return { state:'applied', radio:q.radio, channel:chStr, htmode:q.htmode,
+                live_channel:last.live_channel, live_freq:last.live_freq };
+        if (last.status === 'dfs')
+            return { state:'dfs-cac', radio:q.radio, channel:chStr, htmode:q.htmode,
+                live_channel:last.live_channel, live_freq:last.live_freq };
+        if (last.retry_failed) break;
+    }
+    if (fs.readfile(wireless) === after) {
+        write(wireless, before);
+        reload();
+    }
+    return { state:'rolled-back', radio:q.radio, why:last.retry_failed ? 'setup-failed' : last.status };
+}
+
 function agent(q) {
     acquire('agent');
     if (cmd == 'abort') fs.unlink(run + 'guard');
@@ -403,10 +666,12 @@ function agent(q) {
         if (cmd == 'guard') save(run + 'guard', { boot, at:now() });
         return { state:'idle' };
     }
+    let minRev = q?.op === 'radio' ? 0 : 1;
     ensure((q?.v === 1 || q?.v === 2) && q.node === cfg.id && valid(q.epoch, /^[0-9a-f-]{36}$/) &&
-        type(q.revision) == 'int' && q.revision > 0, 'invalid-request');
+        type(q.revision) == 'int' && q.revision >= minRev, 'invalid-request');
     ensure(!s.epoch || s.epoch === q.epoch, 'epoch-conflict');
-    ensure(q.revision >= s.revision && q.revision >= (s.failed || 0), 'older-revision');
+    ensure(q.op === 'radio' || (q.revision >= s.revision && q.revision >= (s.failed || 0)), 'older-revision');
+    if (q.op === 'radio') return radioAgent(q, s);
     if (q.op === 'trial') return trialAgent(q, s);
     if (q.op === 'steer') return steerAgent(q, s);
     if (q.op === 'neighbors') return neighborAgent(q, s);
@@ -481,11 +746,11 @@ function request(peer, msg) {
     save(path, msg);
     let command = '/usr/bin/mesh-sync receive';
     if (peer.host !== 'local')
-        command = '/usr/bin/dbclient -T -K 5 -I 15 -o BatchMode=yes ' +
+        command = '/usr/bin/dbclient -T -K 5 -I 20 -o BatchMode=yes ' +
             '-o StrictHostKeyChecking=yes -o PasswordAuthentication=no ' +
             '-i /etc/mesh-sync/key root@' + peer.host + ' ' + command;
     let pipe = fs.popen('exec ' + command + ' <' + path, 'r');
-    let body = pipe && pipe.read(4096);
+    let body = pipe && pipe.read(16384);
     let rc = pipe ? pipe.close() : -1;
     fs.unlink(path);
     if (rc || !body) return { state:'offline' };
@@ -656,8 +921,97 @@ function pairing() {
         cfg, idRE, run, ensure, write, read, save, now, valid
     });
 }
+// Keep every managed AP's 802.11k neighbour list in step with the others.
+function distribute(d, list) {
+    if (cfg.steering !== 'active') return;
+    let all = [], reached = [];
+    for (let peer in list) {
+        // Only peers that verified this revision; offline ones would only add timeouts.
+        let st = read(run + peer.id + '.json');
+        if (st?.revision !== d.revision || st.state !== 'verified') continue;
+        let r = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'own' });
+        if (r.state !== 'listed' || type(r.reports) != 'array') continue;
+        push(reached, peer);
+        for (let n in slice(r.reports, 0, 8))
+            if (valid(n?.bssid, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) &&
+                valid(n.report, /^[0-9a-fA-F]+$/) && length(n.report) >= 26 && length(n.report) <= 510 &&
+                length(n.report) % 2 == 0 && type(n.freq) == 'int' && length(all) < 24)
+                push(all, { bssid:n.bssid, report:n.report, freq:n.freq });
+    }
+    let digest = encode(all), sent = read(run + 'neighbors-sent');
+    if (sent?.digest === digest && now() - sent.at < 120) return;
+    for (let peer in reached)
+        request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'set', reports:all });
+    save(run + 'neighbors-sent', { digest, at:now() });
+}
+
+function radioSanitize(raw) {
+    let out = [];
+    for (let r in (type(raw) == 'array' ? slice(raw, 0, 8) : [])) {
+        if (!valid(r?.radio, /^[a-zA-Z0-9_]{1,32}$/)) continue;
+        let band = r.band === '2g' || r.band === '5g' ? r.band : null;
+        if (!band) continue;
+        let channel = r.channel === 'auto' || valid(r.channel, /^[0-9]{1,3}$/) ? r.channel : 'auto';
+        let htmode = valid(r.htmode, /^(HT|VHT|HE|EHT)(20|40|80|160)$/) ? r.htmode : null;
+        let width = type(r.width) == 'int' && index([20,40,80,160], r.width) >= 0 ? r.width : null;
+        let family = valid(r.family, /^(HT|VHT|HE|EHT)$/) ? r.family : 'HE';
+        let country = valid(r.country, /^([A-Z]{2}|00)$/) ? r.country : null;
+        let dev = valid(r.dev, /^[a-zA-Z0-9_.-]{1,15}$/) ? r.dev : null;
+        let live_channel = type(r.live_channel) == 'int' && r.live_channel >= 1 && r.live_channel <= 233 ? r.live_channel : null;
+        let live_freq = type(r.live_freq) == 'int' && r.live_freq >= 2400 && r.live_freq <= 7125 ? r.live_freq : null;
+        let status = valid(r.status, /^[a-z0-9-]{1,32}$/) ? r.status : 'unknown';
+        let channels = [];
+        for (let c in (type(r.channels) == 'array' ? slice(r.channels, 0, 64) : []))
+            if (type(c?.ch) == 'int' && c.ch >= 1 && c.ch <= 233 && type(c.freq) == 'int')
+                push(channels, { ch:c.ch, freq:c.freq, dfs:!!c.dfs });
+        let widths = [];
+        for (let w in (type(r.widths) == 'array' ? slice(r.widths, 0, 8) : []))
+            if (type(w) == 'int' && index([20,40,80,160], w) >= 0) push(widths, w);
+        push(out, { radio:r.radio, band, channel, htmode, width, family, country, dev,
+            live_channel, live_freq, status, channels, widths });
+    }
+    return out;
+}
+function radioFetch(d, peer) {
+    let r = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'radio', phase:'list' });
+    if (r.state !== 'radios') return { id:peer.id, state:r.state, radios:[] };
+    let radios = radioSanitize(r.radios);
+    save(run + 'radios-' + peer.id + '.json', { at:now(), radios });
+    return { id:peer.id, state:'radios', radios };
+}
+function radioList(d, list, targetId) {
+    if (targetId != null && targetId !== '') {
+        ensure(valid(targetId, idRE), 'invalid-node');
+        let peer = filter(list, p => p.id === targetId)[0];
+        ensure(peer, 'unknown-node');
+        let r = radioFetch(d, peer);
+        return { state:r.state, id:peer.id, radios:r.radios };
+    }
+    let nodes = {};
+    for (let peer in list) nodes[peer.id] = radioFetch(d, peer);
+    return { state:'radios', nodes };
+}
+function radioSet(d, list, data) {
+    ensure(valid(data?.id, idRE), 'invalid-node');
+    ensure(valid(data.radio, /^[a-zA-Z0-9_]{1,32}$/), 'unknown-radio');
+    ensure(type(data.channel) == 'string' && (data.channel === 'auto' || match(data.channel, /^[0-9]{1,3}$/)), 'invalid-channel');
+    ensure(valid(data.htmode, /^(HT|VHT|HE|EHT)(20|40|80|160)$/), 'invalid-htmode');
+    let peer = filter(list, p => p.id === data.id)[0];
+    ensure(peer, 'unknown-node');
+    let res = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'radio', phase:'set',
+        radio:data.radio, channel:data.channel, htmode:data.htmode });
+    if (res.state === 'applied' || res.state === 'dfs-cac' || res.state === 'unchanged') {
+        radioFetch(d, peer);
+        if (res.state === 'applied' && cfg.steering === 'active') distribute(d, list);
+    }
+    return { state:res.state, id:peer.id, radio:data.radio, channel:data.channel, htmode:data.htmode,
+        live_channel:res.live_channel ?? null, live_freq:res.live_freq ?? null, why:res.why ?? null };
+}
+
 function web(d, list) {
     let a = job.action, data = job.data;
+    if (a === 'radio-list') return radioList(d, list, data?.id);
+    if (a === 'radio-set') return radioSet(d, list, data);
     ensure(data.revision === d.revision, 'revision-changed');
     ensure(firstReady() || index(['discover', 'close', 'probe', 'enroll', 'remove'], a) >= 0, 'add-first-ap');
     if (a === 'discover' || a === 'close') {
@@ -685,6 +1039,7 @@ function web(d, list) {
             cfg.canary = nextCanary;
         }
         fs.unlink(run + id + '.json');
+        fs.unlink(run + 'radios-' + id + '.json');
         fs.unlink('/var/run/meshmon/' + id + '.json');
         system('/etc/init.d/meshmon reload >/dev/null', 10000);
         return { state:'removed', id, canary:cfg.canary };
@@ -824,29 +1179,6 @@ function steerController(d, list) {
     save(run + 'steer-log', log);
     return result;
 }
-// Keep every managed AP's 802.11k neighbour list in step with the others.
-function distribute(d, list) {
-    if (cfg.steering !== 'active') return;
-    let all = [], reached = [];
-    for (let peer in list) {
-        // Only peers that verified this revision; offline ones would only add timeouts.
-        let st = read(run + peer.id + '.json');
-        if (st?.revision !== d.revision || st.state !== 'verified') continue;
-        let r = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'own' });
-        if (r.state !== 'listed' || type(r.reports) != 'array') continue;
-        push(reached, peer);
-        for (let n in slice(r.reports, 0, 8))
-            if (valid(n?.bssid, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) &&
-                valid(n.report, /^[0-9a-fA-F]+$/) && length(n.report) >= 26 && length(n.report) <= 510 &&
-                length(n.report) % 2 == 0 && type(n.freq) == 'int' && length(all) < 24)
-                push(all, { bssid:n.bssid, report:n.report, freq:n.freq });
-    }
-    let digest = encode(all), sent = read(run + 'neighbors-sent');
-    if (sent?.digest === digest && now() - sent.at < 120) return;
-    for (let peer in reached)
-        request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'neighbors', phase:'set', reports:all });
-    save(run + 'neighbors-sent', { digest, at:now() });
-}
 
 function trialController(d, list) {
     ensure(length(ARGV) == 6 && d.revision > 0 && ARGV[1] !== ARGV[2], 'invalid-pair');
@@ -934,8 +1266,16 @@ function controller() {
     ensure(d, 'initialize-first');
     // Before the first AP is enrolled there is no canary yet. Discovery,
     // pairing and enrollment still work; enrolling it publishes revision 1.
-    if (job && !firstReady()) return web(d, []);
+    if (job && !firstReady()) {
+        let localOnly = [{ id:cfg.id, host:'local' }];
+        return web(d, job.action === 'radio-list' || job.action === 'radio-set' ? localOnly : []);
+    }
     let list = peers();
+    if (cmd === 'radios') return radioList(d, list, ARGV[1]);
+    if (cmd === 'radio-set') {
+        ensure(length(ARGV) == 5, 'usage-radio-set');
+        return radioSet(d, list, { id:ARGV[1], radio:ARGV[2], channel:ARGV[3], htmode:ARGV[4] });
+    }
     if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
     if (cmd === 'steer') return steerController(d, list);
     if (job) return web(d, list);
@@ -985,7 +1325,11 @@ function controller() {
         fs.unlink(run + 'preview');
     } else ensure(cmd == 'reconcile', 'invalid-command');
     let result = rollout(d, list);
-    if (cmd == 'reconcile') distribute(d, list);
+    if (cmd == 'reconcile') {
+        distribute(d, list);
+        for (let peer in list)
+            if (!fs.stat(run + 'radios-' + peer.id + '.json')) radioFetch(d, peer);
+    }
     return result;
 }
 
