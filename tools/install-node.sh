@@ -30,8 +30,17 @@ done
 node=$1
 case "$node" in -*|*[!A-Za-z0-9.:_@-]*|'') usage ;; esac
 
-version=${VERSION:-0.8.0-r1}
 dir=${APK_DIR:-$(dirname "$0")}
+version=${VERSION:-}
+if [ -z "$version" ]; then
+    for f in "$dir"/mesh-agent-*.apk; do
+        [ -f "$f" ] || continue
+        version=${f##*/mesh-agent-}
+        version=${version%.apk}
+        break
+    done
+fi
+: "${version:=0.9.0-r1}"
 names='mesh-agent mesh-sync'
 [ "$luci" = 1 ] && names="$names luci-app-mesh-ap"
 [ "$controller" = 1 ] && names="$names mesh-controller luci-app-mesh"
