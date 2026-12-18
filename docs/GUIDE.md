@@ -4,7 +4,7 @@
 
 ## Before you start
 
-mesh-code makes the Flint 2 the controller for every wired OpenWrt AP in the house. It keeps one Wi-Fi profile on all of them, shows the whole network in LuCI, and coordinates roaming. Nothing changes on your Wi-Fi until you publish a profile or turn on active steering.
+mesh-openwrt makes the Flint 2 the controller for every wired OpenWrt AP in the house (such as three Cudy AX3000 APs). It keeps one Wi-Fi profile on all of them, shows the whole network in LuCI, and coordinates roaming. Nothing changes on your Wi-Fi until you publish a profile or turn on active steering.
 
 | Node | Packages | Role |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ The commands below use example addresses: Flint `192.0.2.1`, hall `192.0.2.2`, f
 
 ## Install from the feed
 
-Instead of the zip bundle, every node can take the packages from the signed mesh-code feed. apk then checks them against the feed's key, installs the dependencies and later finds updates by itself. The feed is for OpenWrt 25.12 (apk-tools v3) and is served from the repository's `feed` branch.
+Instead of the zip bundle, every node can take the packages from the signed mesh-openwrt feed. apk then checks them against the feed's key, installs the dependencies and later finds updates by itself. The feed is for OpenWrt 25.12 (apk-tools v3) and is served from the repository's `feed` branch.
 
 **1. Add the feed** to each node, from your computer:
 
@@ -41,7 +41,7 @@ The script installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds
 https://raw.githubusercontent.com/miercolesv/mesh-openwrt/feed/packages.adb
 ```
 
-and runs `apk update`. It also unpins mesh-code packages that were installed from `.apk` files with `install-node.sh`, so `apk upgrade` can replace them. Running it again changes nothing. It ends by listing the versions on the feed.
+and runs `apk update`. It also unpins mesh-openwrt packages that were installed from `.apk` files with `install-node.sh`, so `apk upgrade` can replace them. Running it again changes nothing. It ends by listing the versions on the feed.
 
 **2. Install the packages** on the node:
 
@@ -63,7 +63,7 @@ Use this when the Flint already has a published profile, for example revision 1.
 sh install-node.sh --controller --restart 192.0.2.1    # Flint
 sh install-node.sh --restart 192.0.2.2                 # hall
 sh install-node.sh --restart 192.0.2.3                 # floor1
-sh install-node.sh --restart 192.0.2.4                 # attic, if it already runs mesh-code
+sh install-node.sh --restart 192.0.2.4                 # attic, if it already runs mesh-openwrt
 ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
 ```
 
@@ -87,7 +87,7 @@ On a node that uses the feed (see [Install from the feed](#install-from-the-feed
 apk update && apk upgrade
 ```
 
-A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-code, name them:
+A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only `mesh-openwrt`, name them:
 
 ```sh
 apk update && apk upgrade mesh-agent mesh-sync luci-app-mesh-ap mesh-controller luci-app-mesh   # Flint
@@ -155,17 +155,18 @@ The Flint has the topology and management pages. Every node, including the Flint
 
 | Page | Tab | What it shows |
 | --- | --- | --- |
-| Status → Mesh topology | Topology | Each AP with its configured path, uplink port and negotiated speed, status, sync result and alerts. Select an AP to see its radios, airtime, Ethernet links and clients. **Learned wired paths** shows what the bridges observed, next to your saved wiring. |
-|  | Clients | Every associated device, weakest signal first. Rates are PHY rates, not throughput. |
-|  | Roaming | The mode (shadow or active), the decision for each client, transition requests sent and moves observed. |
+| Status → Mesh topology | Topology | Each AP with its configured path, uplink port and negotiated speed, status, steering mode, sync result and alerts. Select an AP to see its radios, airtime, Ethernet links and clients (with DHCP hostnames/IPs). **Learned wired paths** shows what the bridges observed next to your saved wiring, with a one-click **Apply** button when they differ. |
+|  | Clients | Every associated device, weakest signal first, with DHCP hostnames/IPs and PHY rates. Select **Rule** on any device to name it, exclude it from mesh steering, or pin a preferred AP. |
+|  | Roaming | Mode (shadow or active), steering mismatch warnings, sensitivity profile selector (`Sensitive` / `Normal` / `Lazy`), **Reconnect streams** button, per-client adaptive limits, transition requests and observed outcomes. |
 |  | Radio advice | Channels and airtime per AP, APs on the same channel, and channel rankings from surveys. |
-| Network → Mesh Wi-Fi | — | Controller setup, shared profile, sync result per AP, revision history, discovery and enrollment. |
-| Network → Mesh node (every node) | — | This node's ID and managed networks, their state, pairing, steering mode, channel survey and diagnostics. |
+| Network → Mesh Wi-Fi | — | Controller setup, shared profile, fast roaming (802.11r/k/v), per-AP sync/steering status, **Edit** AP (label, parent, uplink port, expected speed, maintenance, First AP role) and **Remove**, roaming sensitivity, **Reconnect monitoring**, revision history, discovery and enrollment. |
+| Network → Mesh node (every node) | — | This node's ID and managed networks, their state, pairing & **Leave mesh**, steering mode, channel survey (with error reporting) and diagnostics. |
 
 How to read the alerts:
 
-- **Below 1000 Mbps** — the uplink negotiated a lower speed. Check the cable. To expect 2.5 Gb/s on a node, run `uci set meshmon.floor1.min_mbps=2500 && uci commit meshmon`.
-- **Check uplink port** — the saved port doesn’t exist on that AP. Set the right one with `uci set meshmon.attic.port=wan`, then `uci commit meshmon` and `/etc/init.d/meshmon restart`.
+- **Below 1000 Mbps** — the uplink negotiated a lower speed. Check the cable. To expect 2.5 Gb/s on a node, select **Edit** next to it on **Network → Mesh Wi-Fi** and set **Expected uplink (Mbps)** to `2500`.
+- **Check uplink port** — the saved port doesn’t exist on that AP. Use **Apply** under **Learned wired paths** or **Edit** the AP on **Network → Mesh Wi-Fi**.
+- **Roaming paused** — the AP is in roaming maintenance mode (toggle via **Edit** on **Network → Mesh Wi-Fi**).
 - **Weak signal** — a client at or below −75 dBm.
 - **Sync: inactive · wifinet3: radio down** — that interface isn’t serving. See Troubleshooting.
 - **Stale** — no telemetry for 30 seconds. Check the AP is up and reachable.
@@ -201,31 +202,27 @@ mesh-sync status
 
 ## Active steering
 
-In active mode the controller is the only steering authority. Each AP asks its weak clients (below −65 dBm) for 802.11k beacon reports. When a client would clearly do better on another AP, the controller has the current AP send one voluntary 802.11v transition request, never a forced disconnect. The policy requires:
+In active mode the controller is the only steering authority. Each AP asks its weak clients (below −65 dBm) for 802.11k beacon reports (and sweeps 2.4 GHz too when a 5 GHz client drops to −80 dBm or weaker). When a client would clearly do better on another AP, the controller has the current AP send one voluntary 802.11v transition request (with up to 3 ranked candidate BSSIDs), never a forced disconnect.
 
-- three weak readings,
-- three paired reports showing at least 6 dB gain,
-- a same-band target on another AP,
-- no transfer of 5 Mbit/s or more unless the gain is at least 12 dB.
+- **Sensitivity profiles** (`Sensitive` / `Normal` / `Lazy`, set in LuCI): `Normal` requires 3 weak readings below −70 dBm, 3 paired reports showing at least 6 dB gain, and defers during transfers ≥ 5 Mbit/s unless gain is ≥ 12 dB or signal drops to ≤ −80 dBm.
+- **Uplink & hop awareness:** degraded uplinks (< 1 Gbps vs ≥ 1 Gbps) require +6 dB extra gain so clients aren't steered onto a slow cable; steering toward the root or a faster uplink requires slightly less.
+- **Adaptive thresholds & sticky-client freeze:** refusals, ignored requests, and quick returns (< 60 s) trigger exponential backoff (60–300 s) and tighten that client's thresholds; clean roams that stay ≥ 60 s gently relax them. After 3 failed attempts while RSSI moves < 3 dB, steering freezes for up to 300 s and unfreezes immediately once the client moves.
+- **Emergency 5 GHz → 2.4 GHz fallback:** only when 5 GHz signal is ≤ −80 dBm with no qualifying 5 GHz target and a strong 2.4 GHz alternative (≥ −70 dBm, +4 dB extra gain).
+- **Per-client preferences:** select **Rule** on any device under **Clients** to exclude it from steering (IoT, TV, printer) or pin a preferred AP.
 
-After any move there is a 30-second cooldown. After a refusal the controller waits 60 to 300 seconds before asking that client again. The default is shadow mode: decisions are recorded, nothing is sent, and usteer stays in charge.
+The default is shadow mode: decisions are recorded, nothing is sent, and usteer stays in charge.
 
 **Before enabling:** all nodes on 0.8.0, fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
 
 **Enable** on the Flint and on every AP that takes part: open **Network → Mesh node** and select **Switch to active steering** (or run `mesh-sync steering active`).
 
-The switch refuses if 802.11k/v are off on a target or DAWN is running. It records whether usteer was enabled, then stops and disables usteer on that node. Then on the Flint:
+The switch refuses if 802.11k/v are off on a target or DAWN is running. It records whether usteer was enabled, then stops and disables usteer on that node. Then on the Flint select **Reconnect streams** on the **Roaming** tab (or **Reconnect monitoring** on **Mesh Wi-Fi**; CLI equivalent: `/etc/init.d/meshmon restart`). The **Roaming** tab warns if any AP is still in shadow mode.
 
-```sh
-/etc/init.d/meshmon restart
-ubus call meshmon roaming | jsonfilter -e '@.mode'    # expect: active
-```
-
-**Watch it** under Status → Mesh topology → Roaming. **Transition requests** shows each request and its result. `submitted` means the AP sent the request; a refusal reason such as `source-station-cooldown` means it did not. **Recent outcomes** shows whether the client actually moved, and flags a return within 60 seconds.
+**Watch it** under Status → Mesh topology → Roaming. **Transition requests** shows each request and its result. `submitted` means the AP sent the request; a refusal reason such as `source-station-cooldown` means it did not. **Recent outcomes** shows exact dialog-correlated BTM responses (`BTM accepted`, `BTM refused`, `BTM no response`) and whether the client moved or returned within 60 seconds.
 
 **Go back to shadow mode** on every node with **Return to shadow mode** on the Mesh node page (or `mesh-sync steering shadow`).
 
-This re-enables usteer if it was enabled before. Restart meshmon on the Flint afterwards. Fast-roaming settings stay as published.
+This re-enables usteer if it was enabled before. Select **Reconnect streams** on the Flint afterwards. Fast-roaming settings stay as published.
 
 **Walk test.** Measure each mode the same way, using the helper scripts from the bundle:
 
@@ -279,8 +276,8 @@ Other common cases:
 
 ## Remove an AP
 
-1. On the Flint's **Mesh Wi-Fi** page, select **Remove** next to the AP under **Synchronization**. The Flint stops managing and monitoring it. If it was the first AP, the next AP you enroll takes over that role.
-2. On the AP's **Mesh node** page, select **Leave mesh**. This removes the Flint's two keys and the AP's enrollment. Steering on the AP goes back to usteer.
+1. On the Flint's **Mesh Wi-Fi** page, select **Remove** next to the AP under **Synchronization**. The Flint stops managing and monitoring it. If it was the First AP (canary) and another AP is still enrolled, that AP is automatically promoted to First AP; if no APs remain, the next AP you enroll takes over that role.
+2. On the AP's **Mesh node** page, select **Leave mesh**. This removes the Flint's two keys and the AP's enrollment (it is also available if an AP was paired but never enrolled). Steering on the AP goes back to usteer.
 
 The AP keeps serving its current Wi-Fi settings. Its node ID and chosen networks stay, so you can pair it again later the normal way. Over SSH the same steps are `uci delete meshmon.<id> && uci commit meshmon && /etc/init.d/meshmon reload` on the Flint (clear `meshsync.local.canary` too if it pointed at that AP). On the AP, remove the two `command="/usr/bin/mesh-…` lines from /etc/dropbear/authorized_keys and delete /etc/mesh-sync/agent.json.
 

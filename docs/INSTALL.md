@@ -1,133 +1,81 @@
-# Install mesh-code 0.7.0 on OpenWrt 25.12.6
+# Install mesh-openwrt 0.8.0 on OpenWrt 25.12
 
-Choose the path that matches the Flint. A brand new attic AP can join an existing controller without resetting the house.
+Choose the path that matches your router. A new AP can join an existing controller without resetting the house.
 
-| Starting point | Order |
+| Starting point | Path |
 | --- | --- |
-| Flint already has a published profile, new WR3000H has no mesh packages | [1. Check the existing mesh](#1-check-the-existing-mesh) → [2. Install packages](#2-install-packages) → [3. Prepare the new AP](#3-prepare-the-new-ap) → [4. Pair and enroll](#4-pair-and-enroll) → [5. Verify](#5-verify) |
-| All devices are new to mesh-code, using LuCI | Follow the [install and use guide](GUIDE.md#install-in-a-new-house). |
-| All devices are new to mesh-code, command line only | [2. Install packages](#2-install-packages) → [6. Bootstrap a new house](#6-bootstrap-a-new-house). Section 6 tells you when to use sections 3–5. |
+| All devices are new to mesh-openwrt, using LuCI (recommended) | Follow [GUIDE.md](GUIDE.md#install-in-a-new-house) |
+| Controller already has a published profile; adding a new AP | [1. Check the existing mesh](#1-check-the-existing-mesh) → [2. Install packages](#2-install-packages) → [3. Prepare the new AP](#3-prepare-the-new-ap) → [4. Pair and enroll](#4-pair-and-enroll) → [5. Verify](#5-verify) |
+| All devices are new, command line only (no LuCI) | [2. Install packages](#2-install-packages) → [6. Bootstrap a new house](#6-bootstrap-a-new-house-cli-only-without-luci) |
 
-**Scope.** Start with vanilla OpenWrt, root SSH access, working package feeds and wired management. The Flint 2 is the only router and DHCP server. Each Cudy already bridges its APs to LAN, has a unique stable management IPv4 address and can reach the Flint. Pairing needs the same IPv4 subnet and broadcast domain. Configure these basics first. The packages do not convert a factory router into a dumb AP.
+**Scope.** Start with vanilla OpenWrt 25.12, root SSH access, working package feeds, and wired management. The main router (e.g. Flint 2) is the only router and DHCP server. Each AP (e.g. Cudy M3000 / WR3000H AX3000) already bridges its Wi-Fi to LAN, has a unique static LAN IPv4 address, and can reach the controller on the same IPv4 subnet and broadcast domain. The packages do not convert a factory router into a dumb AP.
 
-Keep usteer and existing 802.11k/v/r settings unchanged. Save a private configuration backup for each router before changing anything. Backups and /etc/mesh-sync may contain credentials. Never post those files, Wi-Fi keys or pairing codes. Use wired access in case an enrolled AP reloads Wi-Fi.
+Save a private backup of each router before making changes (**System → Backup / Flash firmware**). Backups and `/etc/mesh-sync` may contain Wi-Fi keys — keep them private.
 
 ## 1. Check the existing mesh
 
-**Flint SSH**
+On the controller over SSH:
 
 ```sh
 apk info -v | grep -E '^(mesh-|luci-app-mesh)'
 mesh-sync status
-ubus call meshmon roaming | jsonfilter -e '@.sources' -e '@.excluded'
+ubus call meshmon roaming | jsonfilter -e '@.mode' -e '@.sources' -e '@.excluded'
 ```
 
-If you see a desired revision such as 1, keep it. **Skip section 6.** Leave the existing IDs, keys, targets, canary and controller state alone. Do not initialize, publish or roll back just to add an AP. Wait for any active deployment to finish before restarting services.
+If you already see a desired revision (such as `1`), keep it and **skip section 6**. Leave existing IDs, keys, targets, canary, and controller state alone.
 
-### If an AP reports inactive
+### If an AP reports `inactive`
 
-An AP whose settings already match the profile but which is not serving one of its targets reports `inactive` with the reason, for example `hall inactive wifinet3:radio-down`. From 0.7.0 that no longer queues the APs after it, so the Flint verifies and roaming keeps evaluating the healthy APs. With 0.6.0 on the Flint, an inactive hall still queues the Flint and excludes every AP from roaming. Upgrade the Flint first.
-
-**AP SSH, 0.7.0 or later.** This makes no changes and omits SSIDs, passwords and MAC addresses, so the output is safe to share.
-
-```sh
-mesh-diag
-```
-
-The **Sync** block lists each target as `serving` or `PROBLEM` with the reason. **Check** explains it:
+An AP whose settings match the profile but whose target interface is not serving reports `inactive` with the section and reason (e.g. `hall inactive wifinet3:radio-down`). It does not block the remaining APs from verifying. Run `mesh-diag` on that AP (or **Run diagnostics** on **Network → Mesh node**); the output omits SSIDs, passwords, and MACs.
 
 | Reason | Meaning |
 | --- | --- |
-| radio-down | The radio is not up. It may be switched off with `wifi down`, failed to start, or missing a driver. Run `logread -e netifd -e hostapd`. |
-| radio-disabled | The radio is disabled in Network → Wireless. |
-| radio-pending | netifd is still configuring it. Wait and repeat. |
-| hostapd-dfs | A DFS channel availability check is running. This can take 60 seconds or more. |
-| ssid-mismatch | hostapd serves a different SSID from the verified profile. |
-| not-configured | The section is disabled, missing or not attached to a radio. |
-
-In LuCI → Network → Wireless, check both intended main AP interfaces, their radio state and the SSID. On the original M3000 these were wifinet2 and wifinet3. Keep hidden recovery interfaces outside the target list. Don't remove a target just to clear the error. After recovery, allow one reconciliation pass of about 30 seconds, then run `mesh-sync status` on the Flint. Package installation on the new AP can go ahead at the same time.
+| `radio-down` | Radio is not up (`wifi down`, failed start, or missing driver). Check `logread -e netifd -e hostapd`. |
+| `radio-disabled` | Radio is disabled in **Network → Wireless**. |
+| `radio-pending` | `netifd` is still configuring the radio. Wait and retry. |
+| `hostapd-dfs` | DFS channel availability check in progress (60 s or longer). |
+| `ssid-mismatch` | `hostapd` serves a different SSID from the verified profile. |
+| `not-configured` | Section is disabled, missing, or not attached to a radio. |
 
 ## 2. Install packages
 
-Use the extracted **mesh-0.7.0.zip** package bundle. It contains five unsigned development APKs, INSTALL.md, UPGRADE.md, the workstation helpers and SHA256SUMS. GitHub's source ZIP contains source files. To build the APKs yourself, follow [the SDK build steps](../README.md#packages) and use the files in dist/. Only use `--allow-untrusted` with local files from a trusted source. The bundled hashes check integrity. Install dependencies from the normal signed OpenWrt feeds.
+| Device | Packages |
+| --- | --- |
+| Controller (Flint 2) | `mesh-agent`, `mesh-sync`, `luci-app-mesh-ap`, `mesh-controller`, `luci-app-mesh` |
+| Each wired AP (Cudy AX3000) | `mesh-agent`, `mesh-sync`, `luci-app-mesh-ap` (omit `luci-app-mesh-ap` with `--no-luci` if LuCI is not installed) |
 
-| Device | Packages | Restart after upgrade |
-| --- | --- | --- |
-| Flint 2 | mesh-agent, mesh-controller, mesh-sync, luci-app-mesh | meshsync, meshmon, rpcd |
-| M3000, first and second WR3000H | mesh-agent, mesh-sync | meshsync on existing APs. Section 3 starts it on a new AP. |
+### Option A — From `mesh-0.8.0.zip`
 
-**Linux or macOS terminal** — open the extracted folder. `install-node.sh` checks each APK against SHA256SUMS, copies it with `scp -O`, installs the dependencies from the signed feeds and then the packages. `--controller` adds the Flint packages. `--restart` restarts the receiver on a node that already runs mesh-code.
-
-Verify new SSH host fingerprints from the device through a trusted channel. If an address was reused from the Archer, investigate any changed fingerprint. Do not bypass host checking. If your SCP client lacks the legacy `-O` option, use a current OpenSSH client with legacy SCP support.
-
-**Existing house with a new attic AP** — run one line at a time. Skip devices already fully on 0.7.0. Upgrade the Flint before any agent because older controllers reject v3 snapshots. The last restart reconnects the upgraded agents.
+Extract `mesh-0.8.0.zip` (five APKs, guides, workstation tools, and `SHA256SUMS`). From the extracted folder on Linux or macOS (replace the example addresses):
 
 ```sh
-sh install-node.sh --controller --restart 192.0.2.1   # Flint
-sh install-node.sh --restart 192.0.2.3                # floor1
-sh install-node.sh --restart 192.0.2.2                # hall
-sh install-node.sh 192.0.2.4                          # attic, new
-ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
-ssh root@192.0.2.4
+sh install-node.sh --controller 192.0.2.1   # Flint 2 (add --restart if upgrading)
+sh install-node.sh 192.0.2.2                # AP 1
+sh install-node.sh 192.0.2.3                # AP 2
+sh install-node.sh 192.0.2.4                # AP 3
 ```
 
-If the old nodes are already current, just run the attic install and SSH lines. Refresh LuCI with Ctrl+F5 after upgrading. Proceed to section 3.
+### Option B — From the signed apk feed
 
-**Entirely new house only** — use this block instead of the previous block, then jump to section 6.
-
-```sh
-sh install-node.sh --controller 192.0.2.1
-sh install-node.sh 192.0.2.3
-sh install-node.sh 192.0.2.2
-sh install-node.sh 192.0.2.4
-```
+Add the feed once per node, then install with `apk add` (see [GUIDE.md](GUIDE.md#install-from-the-feed)).
 
 ## 3. Prepare the new AP
 
-**SSH on the new Cudy** — confirm the board and both installed packages. Find the wired uplink and the exact local Wi-Fi sections.
+**In LuCI (recommended):** Open **Network → Mesh node** on the new AP, enter its unique Node ID (e.g. `hall`, `floor1`, `attic`), tick its two main Wi-Fi networks (one per band; leave guest, IoT, and hidden recovery networks unticked), and select **Save**.
 
-```sh
-ubus call system board
-apk info -v | grep -E '^(mesh-agent|mesh-sync)'
-mesh-sync list
-iw dev
-for path in /sys/class/net/wan* /sys/class/net/lan* /sys/class/net/eth*; do
-    [ "$(cat "$path/carrier" 2>/dev/null)" = 1 ] || continue
-    echo "${path##*/} $(cat "$path/speed" 2>/dev/null) Mbps"
-done
-```
-
-Use LuCI → Network → Wireless to create or enable two named personal Wi-Fi AP interfaces bridged to the intended LAN if necessary. Select one per band. On a clean AP the names may be default_radio0 and default_radio1. An open or disabled default interface is unsuitable. Use a protected profile such as WPA2-PSK with CCMP and an 8–63 character printable ASCII passphrase. Apply and wait for both radios to start. Confirm the names again with `mesh-sync list`, which also shows the hidden and disabled flags.
-
-| Device | Previously selected main interfaces | Exclude |
-| --- | --- | --- |
-| Flint | default_radio0, default_radio1 | wifinet2 |
-| hall and floor1 | wifinet2, wifinet3 | wifinet4 |
-| attic | Inspect locally | All emergency, guest and unused interfaces |
-
-**New AP only.** Replace the two example names with the UCI section names from the list, such as wifinet2 and wifinet3. Do not enter radio names, SSIDs or Linux interface names. For a fresh install on a different AP, also replace attic with floor1 or hall. Never clone the other WR3000H's identity or private keys.
+**Command-line alternative (without LuCI):** Run `mesh-sync list` on the new AP to inspect named AP sections, confirm both target sections are enabled, non-hidden, and use `psk2`, `psk2+ccmp`, `sae`, or `sae-mixed` with an 8–63 character passphrase, then configure `meshsync`:
 
 ```sh
 ID=attic
-BAND_A=REPLACE_FIRST_SECTION
-BAND_B=REPLACE_SECOND_SECTION
+BAND_A=wifinet2
+BAND_B=wifinet3
 (
     set -e
-    case "$ID" in attic|hall|floor1) ;; *) echo 'Check AP ID'; exit 1 ;; esac
     [ "$BAND_A" != "$BAND_B" ] || exit 1
     if uci -q get meshsync.local >/dev/null || [ -e /etc/mesh-sync/agent.json ]; then
         echo 'Existing mesh state found. Inspect it before changing anything.'
         exit 1
     fi
-    for s in "$BAND_A" "$BAND_B"; do
-        [ "$(uci -q get wireless.$s.mode)" = ap ] || { echo "Check $s"; exit 1; }
-        [ "$(uci -q get wireless.$s.hidden)" != 1 ] || exit 1
-        [ "$(uci -q get wireless.$s.disabled)" != 1 ] || exit 1
-        case "$(uci -q get wireless.$s.encryption)" in
-            psk2|psk2+ccmp|sae|sae-mixed) ;;
-            *) echo "Check encryption on $s"; exit 1 ;;
-        esac
-    done
     touch /etc/config/meshsync
     uci set meshsync.local=sync
     uci set meshsync.local.id="$ID"
@@ -136,48 +84,31 @@ BAND_B=REPLACE_SECOND_SECTION
     uci commit meshsync
     /etc/init.d/meshsync enable
     /etc/init.d/meshsync restart
-    /etc/init.d/meshsync status
 )
 ```
 
-Expect a running receiver. If bootstrapping floor1 for the first time, return to section 6. Otherwise continue below.
-
 ## 4. Pair and enroll
 
-1. On the Flint, open **LuCI → Network → Mesh Wi-Fi** over trusted HTTPS and select **Start discovery**. The window lasts three minutes.
-2. On the new AP run `mesh-sync pair`. Leave the SSH terminal open. Keep the one-time code private.
-3. In LuCI select the matching ID and IPv4 address. Set a label and the physical parent. For attic choose **flint** if wired directly or **floor1** if connected through the first WR3000H. Enter the actual child uplink such as wan if verified. The roaming evaluator requires a live mapped port on a WR3000H. A CPU port can show a misleading speed.
-4. Paste the code into LuCI and select **Pair and check AP**. This grants restricted SSH access. The receiver checks the selected interfaces using a dummy profile.
-5. Check every target. Cancel if any recovery interface appears. **Enroll AP** enables sync and sends the current published profile. A change can briefly interrupt Wi-Fi. Canceling leaves the restricted keys installed. Use **New paired AP → Check AP** to resume.
+1. On the controller, open **LuCI → Network → Mesh Wi-Fi** over HTTPS and select **Start discovery** (3-minute window).
+2. On the new AP, open **Network → Mesh node** and select **Start pairing** (or run `mesh-sync pair` over SSH). Keep the one-time code private.
+3. On the controller, select the matching offer (verify ID and IPv4 address), set Display name, Wired parent, and optional AP uplink port (`wan` or `eth0`), paste the code, and select **Pair and check AP**.
+4. Review the listed target interfaces in the confirmation dialog (cancel if a recovery or guest section appears), then select **Enroll AP**.
 
-If no offer appears, verify the receiver is running, both devices use 0.6.0 or later, and the same trusted LAN carries IPv4 broadcasts on UDP 45791. A usteer hint alone does not establish pairing. See [trust and recovery](DISCOVERY.md#trust-and-recovery) for key conflicts and interrupted pairing.
+If no offer appears, check that both nodes are on the same IPv4 subnet and broadcast domain (UDP 45791) and inspect any warning on the AP's **Mesh node** page. See [DISCOVERY.md](DISCOVERY.md#trust-and-recovery) for interrupted pairing or key conflicts.
 
 ## 5. Verify
 
-**Flint SSH** — after about 30–60 seconds run
+Wait 30–60 seconds, then check **Status → Mesh topology** on the controller (or run `mesh-sync status` and `ubus call meshmon status`):
+- All nodes should show `verified` at the current revision and report `online` telemetry with expected Ethernet speeds.
+- Under **Learned wired paths**, if the inferred parent or port differs from your saved wiring, select **Apply** (or adjust via **Edit** on **Network → Mesh Wi-Fi**).
+- Verify a real client associates, gets DHCP, and browses on both 2.4 GHz and 5 GHz, and confirm hidden recovery SSIDs remain independent.
 
-```sh
-mesh-sync status
-ubus call meshmon status | jsonfilter -e '@.nodes[*].id' -e '@.nodes[*].state'
-ubus call meshmon roaming | jsonfilter -e '@.sources' -e '@.excluded'
-```
+## 6. Bootstrap a new house (CLI only, without LuCI)
 
-Expect all four IDs to report verified at the current revision, including attic. Check **Status → Mesh topology** for live telemetry, negotiated speed and learned paths. A missing forwarding record can leave the inferred path unknown. For a verified port correction, use the actual AP interface name in place of wan below.
+If you have LuCI on the controller, use [GUIDE.md](GUIDE.md#install-in-a-new-house) instead. Use these steps only on a headless controller with no existing mesh state:
 
-```sh
-uci set meshmon.attic.port='wan'
-uci commit meshmon
-/etc/init.d/meshmon restart
-```
-
-Run the correction only if needed. Confirm association, DHCP and connectivity on each band. Check that the hidden recovery SSIDs remain independent. Wait for fresh samples and review excluded nodes before the [walk test](HANDOUT.md#walk-test). No active steering trial is needed.
-
-## 6. Bootstrap a new house
-
-**Command-line alternative.** From 0.7.0 the whole first-time setup can be done in LuCI: see [the guide](GUIDE.md#install-in-a-new-house). Use the steps below only without LuCI, on an uninitialized controller and new APs. Avoid this procedure on a Flint that already has revision 1.
-
-1. Complete the fresh package installs in section 2. Run section 3 on floor1 with `ID=floor1`. On the Flint run `mesh-sync list`. Check that default_radio0 and default_radio1 are enabled, protected main APs with matching credentials. Adjust the example names throughout if necessary.
-2. **Flint SSH** — set the first AP address and verified uplink. This block stops if existing configuration is found.
+1. Complete section 2 on all nodes and section 3 on the first AP (e.g. `floor1`). Confirm the controller's own main Wi-Fi sections with `mesh-sync list` (e.g. `default_radio0`, `default_radio1`).
+2. On the controller, create `/etc/config/meshmon`, `/etc/config/meshsync`, and both restricted Ed25519 keys:
 
 ```sh
 FIRST_IP=192.0.2.3
@@ -204,8 +135,7 @@ FIRST_PORT=wan
     uci add_list meshsync.local.target=default_radio0
     uci add_list meshsync.local.target=default_radio1
     uci commit meshsync
-    mkdir -p /etc/mesh-sync
-    chmod 700 /etc/mesh-sync
+    mkdir -p /etc/mesh-sync && chmod 700 /etc/mesh-sync
     dropbearkey -t ed25519 -f /etc/meshmon.key >/dev/null
     dropbearkey -t ed25519 -f /etc/mesh-sync/key >/dev/null
     for file in /etc/meshmon.key /etc/mesh-sync/key; do
@@ -214,50 +144,13 @@ FIRST_PORT=wan
 )
 ```
 
-3. **floor1 SSH** — paste the two public lines in order. Never copy a private key. This block preserves unrelated authorized keys. The final command displays the AP host fingerprint for comparison on the Flint.
+3. On `floor1`, add the two forced-command public keys to `/etc/dropbear/authorized_keys` (see [SYNC.md](SYNC.md#manual-key-provisioning-without-udp-pairing)) and display its host fingerprint with `dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep Fingerprint`.
+4. On the controller, verify the fingerprint once with `dbclient -T -i /etc/meshmon.key "root@${FIRST_IP}" /usr/bin/mesh-agent floor1 stream` (Ctrl+C after two samples), then initialize and publish revision 1:
 
 ```sh
-MON='ssh-ed25519 REPLACE_MONITOR_PUBLIC_DATA'
-SYNC='ssh-ed25519 REPLACE_SYNC_PUBLIC_DATA'
-(
-    set -e
-    umask 077
-    case "$MON $SYNC" in *REPLACE*) echo 'Paste both public keys first'; exit 1 ;; esac
-    [ "$MON" != "$SYNC" ] || exit 1
-    AUTH=/etc/dropbear/authorized_keys
-    touch "$AUTH"
-    chmod 600 "$AUTH"
-    if grep -qF "$MON" "$AUTH" || grep -qF "$SYNC" "$AUTH"; then
-        echo 'Inspect existing trust entries first'; exit 1
-    fi
-    printf '\ncommand="/usr/bin/mesh-agent floor1 stream",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s\n' "$MON" >> "$AUTH"
-    printf 'command="/usr/bin/mesh-sync receive",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s\n' "$SYNC" >> "$AUTH"
-    dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key | grep Fingerprint
-)
+/etc/init.d/meshmon enable && /etc/init.d/meshmon restart &&
+/etc/init.d/meshsync enable && /etc/init.d/meshsync restart &&
+mesh-sync init default_radio0 && mesh-sync preview && mesh-sync publish && mesh-sync status
 ```
 
-4. **Flint SSH** — in the same session as step 2, confirm FIRST_IP still holds the AP address. Verify the offered fingerprint against floor1 before accepting it. Stop with Ctrl+C after two samples. If a password prompt appears, check the restricted key setup.
-
-```sh
-dbclient -T -i /etc/meshmon.key "root@${FIRST_IP}" /usr/bin/mesh-agent floor1 stream
-```
-
-5. **Flint SSH** — enable both services and initialize once from the chosen main Wi-Fi interface.
-
-```sh
-/etc/init.d/meshmon enable &&
-/etc/init.d/meshmon restart &&
-/etc/init.d/meshsync enable &&
-/etc/init.d/meshsync restart &&
-mesh-sync init default_radio0 &&
-mesh-sync preview
-```
-
-6. Confirm floor1 and flint both report ready. Check the proposed profile, target names and changed interfaces. Only if correct, run on the Flint
-
-```sh
-mesh-sync publish
-mesh-sync status
-```
-
-7. Once both verify, use sections 3 and 4 for hall and then attic, one at a time. Set the correct ID and targets on each. Finish with section 5. For failed changes, see [rollback and recovery](SYNC.md#rollback-and-recovery).
+5. Add the remaining APs one at a time using sections 3–5.

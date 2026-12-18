@@ -1,51 +1,47 @@
-# Mesh Wi-Fi management
+# LuCI pages and permissions · 0.8.0
 
-**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
+`mesh-openwrt` provides three native LuCI views using the installed OpenWrt theme with no custom stylesheets:
 
-## Enable the management page on an initialized 0.3.0 controller
+| Page | Package | Installed on |
+| --- | --- | --- |
+| **Status → Mesh topology** | `luci-app-mesh` | Controller (Flint 2) |
+| **Network → Mesh Wi-Fi** | `luci-app-mesh` | Controller (Flint 2) |
+| **Network → Mesh node** | `luci-app-mesh-ap` | Every node (controller + APs) |
 
-For the complete 0.4.0 roaming upgrade also follow [the roaming instructions](ROAMING.md).
+If a menu entry does not appear after installing or upgrading, sign out of LuCI and sign back in (the post-install hook clears `/tmp/luci-indexcache*` and reloads `rpcd`).
 
-Use a wired administrative connection to the Flint 2. Wait for any pending rollout to finish and check `mesh-sync status`. Keep your current keys, node configuration and desired revision. The existing remote 0.3.0-r2 receivers and monitoring agents remain compatible. For a first installation follow [monitoring](LIVE.md) and [profile setup](SYNC.md).
+## Status → Mesh topology
 
-The APKs are unsigned development builds. Verify them against your trusted build or SHA256SUMS before allowing local installation. From a Linux or macOS terminal in the extracted directory, replace the example address.
+Polls `meshmon.status` (and `meshmon.roaming` on the Roaming tab) every 3 seconds.
 
-```sh
-sh install-node.sh --controller --restart 192.0.2.1
-ssh root@192.0.2.1 /etc/init.d/rpcd restart
-```
+- **Topology:** Shows every node's configured path, uplink port and negotiated speed, reporting status (`online`, `partial`, `stale`, `waiting`), steering mode (`active`/`shadow`), sync result, and alerts (`Below N Mbps`, `Uplink down`, `Check uplink port`, `Weak signal`, `Roaming paused`). Select any node to inspect its radios, 30-sample airtime sparklines, Ethernet links, and connected stations. **Learned wired paths** compares Linux bridge FDB evidence against saved wiring and offers a one-click **Apply** button when they differ.
+- **Clients:** Combined client list across all reporting APs sorted weakest RSSI first, showing DHCP hostnames and IPs (from `/tmp/dhcp.leases`), PHY TX/RX rates, and active steering rules. Select **Rule** on any device to give it a friendly name, disable mesh steering, or pin a preferred AP.
+- **Roaming:** Shows shadow or active mode, steering-mode mismatch warnings, **Sensitivity** profile selector (`Sensitive` / `Normal` / `Lazy`), **Reconnect streams** button, per-client decisions with adaptive limits (`T / D`) and `2.4G fallback` tags, submitted transition requests, and recent outcomes.
+- **Radio advice:** Shows co-channel APs, streamed `mesh-radio` surveys (up to 15 minutes old), and local JSON upload comparison. Never changes channels automatically.
 
-Sign back into LuCI and refresh with Ctrl+F5. If the new menu does not appear, clear LuCI's generated menu cache with `rm -f /tmp/luci-indexcache*` and sign in again. Check `ubus call meshsync summary` for the current desired revision. Restarting the service resumes reconciliation of the existing profile. There is no need to reinitialize or republish it.
+## Network → Mesh Wi-Fi
 
-## Monitor
+- **First run:** Guides you to pick the controller's Node ID and Wi-Fi targets on **Network → Mesh node**, then **Set up this router as controller** generates the two restricted Ed25519 keys and saves the baseline profile (revision 0). Enrolling the first AP makes it the First AP (canary) and publishes revision 1.
+- **Shared profile:** Edit SSID, encryption (`psk2`, `psk2+ccmp`, `sae-mixed`, `sae`), optional passphrase rotation (never echoed back to the browser), and **Fast roaming (802.11r/k/v)** (`Keep`, `On`, `Off`, `Leave to each AP`, optional 4-hex-digit mobility domain). **Preview** checks all APs before **Apply** (valid 5 minutes); **Rollback** restores the immediately preceding credentials as a new revision while preserving roaming settings.
+- **Synchronization:** Lists each AP's role, live steering mode, pause state, revision, sync result, and age.
+  - **Edit** opens a modal to update Display name, Wired parent (with cycle check), AP uplink port, Expected uplink speed (`min_mbps`), Roaming maintenance (`roam_disabled`), and **First AP (canary)** promotion.
+  - **Remove** removes an AP from controller management and monitoring; if it was the First AP and another enrolled AP remains, that AP is automatically promoted to First AP.
+  - Below the table: **Roaming sensitivity** selector and **Reconnect monitoring** button (restarts `meshmon` without SSH).
+- **Revision history:** Last 20 desired revisions (metadata only, no passphrases).
+- **Discover & Enroll:** Opens a 3-minute UDP 45791 discovery window (plus passive `usteer` IPv4 hints), pairs with a one-time code, checks target sections with a dummy profile, and enrolls after confirmation.
 
-**Status → Mesh topology** shows the configured wired path, link rate, last sync result and age for each node. Select an AP for its radios, recent airtime samples, Ethernet links and associated stations. **Clients** combines reporting APs and sorts by weakest RSSI first. Rates are AP-relative PHY rates. A station can appear more than once during a roam. The existing limit is 64 displayed associations per AP.
+## Network → Mesh node (every node)
 
-Both pages use the installed LuCI theme's controls, tables, tabs and dialogs. No theme stylesheet is installed or overridden.
+- **This node:** Set the Node ID (locked after enrollment) and tick which named, protected, non-hidden Wi-Fi sections the controller may manage.
+- **Pair with the controller** (APs only): **Start pairing** displays a 3-minute one-time code; **Leave mesh** removes the controller's two forced-command keys and enrollment state (also available if an AP was paired but never enrolled) while keeping Wi-Fi serving.
+- **Roaming steering:** Toggle this node between **Shadow** (`usteer` in charge) and **Active** (stops/disables `usteer` and remembers its prior state).
+- **Channel survey:** Trigger `mesh-radio survey` on any supported radio (with confirmation modal) and display any failure reported in `survey.log`.
+- **Diagnostics:** Run read-only `mesh-diag` directly in the browser (redacted, safe to share).
 
-## Manage one shared profile
+## RPCs and ACLs
 
-Open **Network → Mesh Wi-Fi** over a trusted HTTPS connection. Use a wired management path while changing Wi-Fi. Only the locally selected sections on each AP are managed. Hidden recovery networks remain independent when excluded from that list. A wireless reload can briefly interrupt other interfaces on the same radio.
+- `luci-app-mesh` (read-only): `meshmon.status`, `meshmon.roaming`.
+- `luci-app-mesh-admin`: `meshsync.summary` (read) and `meshsync.submit`, `meshsync.result`, `meshsync.setup`, `meshsync.edit_node`, `meshsync.client_rule`, `meshsync.set_roam`, `meshsync.reconnect` (write).
+- `luci-app-mesh-ap`: `meshnode.status`, `meshnode.diag` (read) and `meshnode.configure`, `meshnode.pair`, `meshnode.steering`, `meshnode.survey`, `meshnode.leave` (write).
 
-1. Edit the SSID or encryption. Leave both password fields blank to retain the current published passphrase. Enter a replacement twice to rotate it. The controller never sends the saved password to the browser. Choose **Fast roaming** to switch 802.11r/k/v on or off for every managed AP, or leave it to each AP. See [STEERING.md](STEERING.md).
-2. Select **Preview**. Check the first AP, the interface names, the list of changes and offline peers. Canceling leaves the active configuration alone. Re-enter a new password if you preview again.
-3. Select **Apply** in the dialog within five minutes. The controller rechecks the proposal, then tries the first AP before the others. If the revision, target set or check results change, run Preview again. An offline non-canary can catch up later.
-4. Check **Synchronization** and test real client association, DHCP and connectivity. Verification checks the management path and hostapd. A functional but unwanted password still passes these checks.
-
-**Rollback** confirms restoration of the previous shared profile as a higher revision. The existing per-AP 90-second watchdog remains independent. **Revision history** retains the last 20 desired revisions, including CLI updates, from the first 0.3.1 change onward. The current pre-upgrade revision becomes the baseline. Older credentials are unavailable for arbitrary restore. The history describes controller intent. Individual AP results show whether deployment has completed.
-
-## Enroll a paired AP
-
-The controller can register an additional wired AP without manually editing meshmon. The AP must first have an agent, an enabled receiver with a unique ID and selected targets, and both restricted public keys. Verify its SSH fingerprint on the Flint using the exact host you will enter. See [restricted monitor key](LIVE.md#enroll-remote-readers-manually) and [restricted sync key](SYNC.md#3-provision-a-separate-restricted-key). Use the same ID in the monitoring command, receiver config and LuCI. Do not copy private keys to an AP.
-
-1. Under **Enroll an access point**, select a monitored AP or choose **New paired AP**. Enter the matching ID, verified host, display name, parent and optional physical uplink. Existing monitored APs retain their wiring details.
-2. Click **Check AP**. The controller sends a dummy preview through the pinned sync connection. It checks the remote identity and local targets without sharing the household passphrase.
-3. Verify the target names, then select **Enroll AP**. The Flint rechecks the targets, registers the node, reloads monitoring and reconciles the latest published revision. Verify both telemetry and sync status. The probe checks the sync receiver. A separate monitoring-key issue can still leave telemetry waiting.
-
-No network scanning, router passwords, host-key bypass or remote software installation is involved. Once enrolled, reconnect synchronization runs independently of the browser.
-
-## Permissions and troubleshooting
-
-The meshmon status ACL remains read-only. The separate luci-app-mesh-admin ACL grants summary access under read and job submission and results under write. Restrict changes to trusted administrators. Commands run in the controller service so long radio restarts do not block rpcd. Only one web job can be queued at a time. A busy response means another task is running. A browser timeout does not cancel a running deployment. Check status before retrying.
-
-If the worker is unavailable, check `/etc/init.d/meshsync status` and the installed mesh-sync version. The worker rejects unstarted jobs older than two minutes. Review files are private in RAM and expire for use after five minutes. The CLI and web UI share the same controller lock and revision history. A successful web publish replaces the CLI draft.
+Long-running sync jobs (`preview`, `publish`, `rollback`, `probe`, `enroll`, `discover`, `close`, `remove`) execute asynchronously in the `meshsync` controller worker so radio reloads never block `rpcd`.

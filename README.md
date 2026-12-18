@@ -34,7 +34,7 @@ sh install-node.sh 192.0.2.2                # each AP: agent and sync receiver
 
 The [guide](docs/GUIDE.md) walks through it.
 
-![Mesh node page on an AP, sample data](docs/img/node.png) Already on 0.6.0? See [UPGRADE.md](docs/UPGRADE.md).
+![Mesh node page on an AP, sample data](docs/img/node.png) Upgrading from 0.7.0 or earlier? See [UPGRADE.md](docs/UPGRADE.md).
 
 The APKs in the bundle are unsigned development builds, installed with `--allow-untrusted`. Use only packages you built yourself or checked against SHA256SUMS. The package feed below is signed and needs neither.
 
@@ -61,7 +61,7 @@ Dependencies come from the normal OpenWrt feeds. Setup continues in LuCI as in t
 apk update && apk upgrade
 ```
 
-A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-code, name the packages: `apk upgrade mesh-agent mesh-sync luci-app-mesh-ap` (plus `mesh-controller luci-app-mesh` on the router). Update the router first, then the APs, as in the [guide](docs/GUIDE.md#update). The router's monitoring restarts by itself. The sync service does not, so that an update can never cut into a rollout. Once `mesh-sync status` on the router shows no rollout in progress, restart it on each node that has a mesh ID: `[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/meshsync restart`.
+A plain `apk upgrade` also upgrades OpenWrt's own packages. To update only mesh-openwrt, name the packages: `apk upgrade mesh-agent mesh-sync luci-app-mesh-ap` (plus `mesh-controller luci-app-mesh` on the router). Update the router first, then the APs, as in the [guide](docs/GUIDE.md#update). The router's monitoring restarts by itself. The sync service does not, so that an update can never cut into a rollout. Once `mesh-sync status` on the router shows no rollout in progress, restart it on each node that has a mesh ID: `[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/meshsync restart`.
 
 apk only installs a higher version. Every published release has a new `-rN`, and publishing refuses a version that isn't higher (see [Build and test](#build-and-test)).
 
@@ -70,7 +70,7 @@ apk only installs a higher version. Every published release has a new `-rN`, and
 | Guide | Covers |
 | --- | --- |
 | [GUIDE.md](docs/GUIDE.md) | Install and use, start to finish |
-| [UPGRADE.md](docs/UPGRADE.md) | Upgrading from 0.6.0, what changed, rolling back |
+| [UPGRADE.md](docs/UPGRADE.md) | Upgrading to 0.8.0, what changed, rolling back |
 | [INSTALL.md](docs/INSTALL.md) | Detailed install, adding the attic AP, bootstrapping a new house |
 | [STEERING.md](docs/STEERING.md) | Fast-roaming profile and active steering |
 | [RADIO.md](docs/RADIO.md) | Channel surveys and advice |
@@ -105,7 +105,7 @@ The preview runs the production LuCI views against simulated data. To read a rea
 
 ## Build and test
 
-On Linux (Debian or Ubuntu packages listed in [TOOLS.md](docs/TOOLS.md#host-build-and-tests)):
+On Linux (Debian or Ubuntu packages listed in [TOOLS.md](docs/TOOLS.md#host-build-ui-check-and-kvm-tests)):
 
 ```sh
 PREFIX=$HOME/mesh-host tools/build-host-tools.sh    # libubox, uci, ucode at the 25.12.6 pin, apk-tools
@@ -125,8 +125,15 @@ git push origin main                                                        # CI
 
 [keys/mesh-feed.pem](keys/mesh-feed.pem) is the public half of the signing key. The private half is kept outside the repository, in `~/.config/mesh-feed/mesh-feed.key` and the repository secret. `tools/publish-feed.sh` refuses a version that isn't higher than the feed's and a key that doesn't match the public key. It checks the signed index against the public key before pushing. The previous release's packages stay on the branch for one release, because raw.githubusercontent.com can serve the old index for a few minutes. Without CI, the same script publishes from your machine: `STAGING_DIR_HOST=<sdk>/staging_dir/host sh tools/publish-feed.sh`. `tests/feed-vm.sh` uses a throwaway clone, key and local remote. It adds the feed on a QEMU router, installs, publishes a higher release, upgrades, and checks that a changed or re-signed index is rejected.
 
-`python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview. The workflow runs the same steps on every push.
+`python3 tools/check-ui.py` drives the offline preview in Chromium with Playwright on desktop and phone widths. Set `LUCI_THEME` to a LuCI theme directory for a styled preview.
+
+For a full multi-router end-to-end test on real OpenWrt 25.12.6 VMs (QEMU/KVM with `mac80211_hwsim` radios, real `hostapd`, `wpa_supplicant`, `rpcd`, `dropbear`, and virtual Ethernet links):
+
+```sh
+sh tests/mesh-vm.sh              # boots flint + hall + floor1 and runs the full integration suite
+KEEP=1 sh tests/mesh-vm.sh       # leaves all 3 routers running (LuCI on http://127.0.0.1:8031)
+```
 
 ## Status
 
-The code is tested by the automated suite, offline in a browser, and on an emulated OpenWrt 25.12.6 router with simulated radios and real hostapd. On the real Flint and Cudys: monitoring and revision 1 of the profile are verified. Active steering, channel surveys and the resource budget still need measurements on the hardware. See the [plan's progress table](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
+Verified by 97 automated unit/integration tests, offline Chromium Playwright checks (1280 px and 375 px), and the 3-router real OpenWrt 25.12.6 QEMU/KVM suite ([mesh-vm.sh](tests/mesh-vm.sh)) covering pairing, SSID + 802.11r/k/v sync, bridge FDB inference, LuCI admin RPCs, active steering, 802.11k neighbor distribution, real `wpa_supplicant` client DHCP/rules/multi-candidate BTM, `mesh-radio` surveys, and `mesh-diag` (~14 MiB PSS on controller, ~4.2 MiB PSS on APs). Hardware walk tests on the Flint 2 and 3× Cudy AX3000 APs are the next step to tune sensitivity profiles and measure real client roam gaps.

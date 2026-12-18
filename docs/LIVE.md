@@ -1,50 +1,28 @@
-# Live monitoring on OpenWrt 25.12.6
+# Live monitoring · 0.8.0
 
-**Upgrading an existing mesh to 0.7.0?** Use the [upgrade guide](UPGRADE.md). It lists the new dependency and the controller-first order.
+`mesh-agent` runs on every node (controller and APs). `mesh-controller` and `luci-app-mesh` run only on the controller. Each configured node has its own `procd` worker in `/etc/init.d/meshmon`: the local controller runs `mesh-agent <id> stream` directly, and each remote AP uses one persistent Dropbear SSH connection (`-K 10 -I 35`, strict host-key checking, dedicated read-only `/etc/meshmon.key`) with exponential reconnect backoff (1–30 s).
 
-Run mesh-agent on every AP, including the Flint 2. Install mesh-controller and luci-app-mesh only on the Flint. Each configured node has its own procd worker. Local sampling runs directly. Remote workers use one persistent Dropbear SSH connection per AP. No extra TCP listener, Python runtime on the router or changes to usteer are needed.
+## What is monitored
 
-## Upgrade from 0.2.0
+- **Radios & airtime:** Per-PHY/frequency grouping (co-channel VAPs on the same PHY share one utilization reading; independent PHYs stay separate), noise floor, association count, and a 30-sample rolling airtime sparkline in RAM.
+- **Clients & DHCP names:** Authorized/associated stations per AP (up to 64 per AP displayed), AP-side RSSI, PHY TX/RX rates (automatically normalized for OpenWrt `25.12.*` hostapd `×100` scaling), enriched on the controller with `/tmp/dhcp.leases` hostnames and IPs plus any custom `meshmon` `client` names and steering rules.
+- **Ethernet links & FDB paths:** Carrier, negotiated speed, and duplex for `eth*`/`lan*`/`wan*` ports, plus Linux bridge FDB (`brforward`) entries used to infer upstream wired paths.
+- **Per-AP steering mode & channel surveys:** Reports each AP's live steering mode (`active`/`shadow`) and any fresh `mesh-radio` survey (v4 stream, up to 15 minutes old).
 
-Only the Flint needs new packages. Keep all existing agents, SSH keys and UCI settings. Copy the two unsigned APKs from a trusted build to /tmp. On the Flint run
+## Alerts and states
 
-```sh
-apk add --allow-untrusted /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk &&
-/etc/init.d/meshmon restart &&
-/etc/init.d/rpcd restart
-```
+- **Waiting:** No accepted snapshot cached yet.
+- **Online:** Fresh snapshot (< 30 s) with no collector warnings.
+- **Partial:** Fresh snapshot with warnings (select the AP in Topology to view missing readings).
+- **Stale:** 30 s or more since the last accepted snapshot (old readings are hidden).
+- **Weak signal:** One or more clients at or below −75 dBm (total count includes stations beyond the 64-client display limit).
+- **Below N Mbps:** Negotiated uplink speed below `min_mbps` (default `1000` Mbps; edit per AP in **Network → Mesh Wi-Fi → Edit** to expect e.g. `2500` Mbps).
+- **Check uplink port:** Saved uplink port doesn't match any interface on that AP. On a Cudy M3000 with no matching `wan`, a sole live `eth0`/`eth1` is inferred automatically; use **Apply** under **Learned wired paths** or **Edit** on **Network → Mesh Wi-Fi** to pin it.
+- **Roaming paused:** `roam_disabled=1` is set on that AP (toggle via **Edit** on **Network → Mesh Wi-Fi**).
 
-Refresh LuCI with Ctrl+F5 after two samples. Monitoring reconnects and history restarts. No Wi-Fi restart is required.
+## Configuration (`/etc/config/meshmon`)
 
-## Reading alerts
-
-- Each AP card flags associations at or below −75 dBm. This is a per-sample warning, with no automatic steering. Counts include stations beyond the 64 shown in the detail view.
-- A connected uplink below 1000 Mbps is flagged by default. To flag anything below 2.5 Gbps for a node, run `uci set meshmon.hall.min_mbps='2500'` followed by `uci commit meshmon`. Change it back to 1000 when intentionally using a gigabit port. The threshold affects display only.
-- On a Cudy M3000 with a missing wan interface or no specified port, the dashboard marks the sole active eth0 or eth1 as inferred. Multiple live links require a manual choice. Once the cable is verified, use `uci set meshmon.hall.port='eth0'` and `uci commit meshmon` to pin that port. This also lets the dashboard distinguish a down port from an unknown one.
-- Interfaces sharing a PHY and frequency appear together with one utilization reading. The association total remains unknown if any member has missing client data. Selecting a node shows the individual station interface names.
-
-## Fresh install
-
-Build the [monitoring packages](../README.md#packages) from this checkout. Copy the relevant APKs to /tmp on each device using your existing trusted administration channel. These are unsigned development builds. Check the SHA-256 values against your own build before allowing local installation. Use an image with LuCI on the Flint and matching package repositories for missing dependencies.
-
-On each remote AP run
-
-```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk
-```
-
-On the Flint run
-
-```sh
-apk add --allow-untrusted /tmp/mesh-agent-0.7.0-r1.apk /tmp/mesh-controller-0.7.0-r1.apk /tmp/luci-app-mesh-0.7.0-r1.apk
-/etc/init.d/rpcd restart
-```
-
-Restarting rpcd may require signing in again. The package supplies no configuration or automatic activation. Start with only the local section below to verify LuCI before adding peers.
-
-## Configure the wiring
-
-Create /etc/config/meshmon on the Flint. Replace the illustrative DNS names with resolvable hostnames or IPv4 addresses. Use named sections with up to 32 ASCII letters, digits or underscores starting with a letter or digit. The host value local is reserved for the controller. Use each physical AP once.
+LuCI manages `/etc/config/meshmon` automatically during setup, pairing, **Edit**, **Apply** learned wiring, and client **Rule** edits. Example UCI structure:
 
 ```uci
 config node 'flint'
@@ -52,74 +30,35 @@ config node 'flint'
     option label 'Living room · Flint 2'
 
 config node 'hall'
-    option host 'hall.lan'
+    option host '192.0.2.2'
     option label 'Entrance hall · M3000'
     option parent 'flint'
-    option port 'wan'
+    option port 'eth0'
+    option min_mbps '1000'
+    option sync '1'
 
 config node 'floor1'
-    option host 'floor1.lan'
+    option host '192.0.2.3'
     option label 'First floor · WR3000H'
     option parent 'flint'
     option port 'wan'
+    option min_mbps '2500'
+    option sync '1'
 
-config node 'attic'
-    option host 'attic.lan'
-    option label 'Attic · Archer C7'
-    option parent 'floor1'
+config client 'cli_02000000010c'
+    option mac '02:00:00:00:01:0c'
+    option name 'Living Room TV'
+    option steer '0'
+    option prefer 'flint'
 ```
 
-Each parent is a configured cable path. Port is the **child's** actual upstream interface. Verify the example wan values against the cables and the Ethernet section in LuCI. Leave it unset when uncertain. A CPU link can report a speed unrelated to the cable.
+## Storage & stopping
 
-When replacing the attic Archer with a WR3000H, install its agent and verify its SSH identity again. Update its label, host and port. Change its parent to flint only after moving to a direct cable. Moving the M3000 to a gigabit port needs no speed override. The UI displays the measured negotiated rate. Leave an unused Archer out of the config.
-
-## Enroll remote readers manually
-
-On the Flint generate a dedicated key once and display only the public portion.
-
-```sh
-umask 077
-test -e /etc/meshmon.key || dropbearkey -t ed25519 -f /etc/meshmon.key
-dropbearkey -y -f /etc/meshmon.key | grep '^ssh-'
-```
-
-Append one restricted public key line to /etc/dropbear/authorized_keys on each remote AP. Preserve existing administration keys. Replace hall with that node's section name and replace the example public key with the full public line. Keep the private key on the Flint.
-
-```text
-command="/usr/bin/mesh-agent hall stream",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 REPLACE_WITH_PUBLIC_KEY
-```
-
-From the Flint, connect interactively once to each exact host with the dedicated key. Verify the offered host fingerprint against that AP through a separate trusted channel before accepting it into root's known_hosts. Stop the test with Ctrl+C after two records. If prompted for a password, check the key setup.
-
-```sh
-dbclient -T -i /etc/meshmon.key root@hall.lan /usr/bin/mesh-agent hall stream
-```
-
-Workers require known hosts and use batch mode. After hardware replacement verify the new fingerprint before updating the relevant entry. Do not publish keys or raw captures.
-
-## Run and verify
-
-```sh
-/etc/init.d/meshmon enable
-/etc/init.d/meshmon restart
-ubus call meshmon status
-logread -e meshmon
-```
-
-Open **LuCI → Status → Mesh topology**. Restart meshmon after editing the config. The page polls every three seconds. Each stream waits five seconds between collections. The first valid survey pair establishes utilization. A dash means unavailable. Station rates are PHY readings, not application throughput. Association counts cover each BSS separately. Details show at most 64 stations per AP.
-
-- **Waiting** means no accepted snapshot is cached.
-- **Online** means a recent snapshot has no collector warnings.
-- **Partial** means recent telemetry has gaps. Select the AP for warnings.
-- **Stale** begins 30 seconds after the last accepted sample. The UI hides old readings. Age uses the controller's monotonic receipt time and excludes transport delay.
-
-Disconnect one test AP and check that other cards continue updating. Restore connectivity and check that utilization waits for another pair of readings. SSH uses 10-second keepalives and a 35-second idle setting. After EOF retries back off from one to 30 seconds. A controller restart clears in-memory ordering and survey baselines.
-
-The local read-only meshmon.status RPC exposes station MACs to authorized users. Keep LuCI access restricted. Atomic files in /var/run/meshmon hold the last sample and up to 30 utilization samples per node in RAM. They omit SSIDs and boot IDs. Stopping the service leaves these private files until reboot or manual removal. To stop monitoring run
+Atomic per-node cache files live in RAM under `/var/run/meshmon/` (`0700`) and omit SSIDs and boot IDs. To stop monitoring:
 
 ```sh
 /etc/init.d/meshmon stop
 /etc/init.d/meshmon disable
 ```
 
-To remove access, also remove the dedicated public key line on each AP. No radio, DHCP or bridge settings need restoring.
+No radio, bridge, or DHCP settings are modified by monitoring.
