@@ -6,7 +6,7 @@
 # binary such as the one from tools/build-host-tools.sh and have fakeroot on PATH.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.9.0-r1
+version=0.9.0-r2
 if [ -n "${STAGING_DIR_HOST:-}" ]; then
     export STAGING_DIR_HOST
     APK="$STAGING_DIR_HOST/bin/apk"

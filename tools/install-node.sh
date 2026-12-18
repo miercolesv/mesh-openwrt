@@ -42,7 +42,7 @@ if [ -z "$version" ]; then
         break
     done
 fi
-: "${version:=0.9.0-r1}"
+: "${version:=0.9.0-r2}"
 case "$version" in ''|*[!A-Za-z0-9._+-]*)
     echo "invalid package version: $version" >&2
     exit 2 ;;
