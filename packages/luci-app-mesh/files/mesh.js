@@ -149,7 +149,7 @@ function clients(nodes, onRuleSaved, allNodes) {
     }
     rows.sort((a,b) => (a.c.signal_dbm ?? 0) - (b.c.signal_dbm ?? 0));
     const labelOf = id => lookup.find(x => x.id === id)?.label || id;
-    return table(['Station', 'Access point', 'Interface', 'Channel', 'Signal', 'TX Mbps', 'RX Mbps', 'Steering'],
+    return table(['Station', 'AP', 'Radio', 'Signal', 'TX / RX Mbps', 'Steering'],
         rows.map(({n,c,r}) => {
             const pref = el('div');
             if (c.steer === false) pref.append(el('span', 'label warning', 'Off'), ' ');
@@ -162,9 +162,10 @@ function clients(nodes, onRuleSaved, allNodes) {
             } else if (!pref.childNodes.length) {
                 pref.textContent = 'Auto';
             }
-            return [stationCell(c.mac, c.name, c.ip), n.label, c.dev, r?.channel,
+            const radio = r?.channel != null ? c.dev + ' · ch ' + r.channel : c.dev;
+            return [stationCell(c.mac, c.name, c.ip), n.label, radio,
                 el('span', c.weak ? 'label warning' : '', display(c.signal_dbm, ' dBm')),
-                rate(c.tx_kbps), rate(c.rx_kbps), pref];
+                rate(c.tx_kbps) + ' / ' + rate(c.rx_kbps), pref];
         }));
 }
 

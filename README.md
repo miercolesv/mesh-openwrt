@@ -1,6 +1,6 @@
-# mesh-code
+# mesh-openwrt
 
-One controller for every OpenWrt access point in the house. The main router (here a GL.iNet Flint 2) manages the dumb wired APs (Cudy M3000 and WR3000H) and coordinates roaming between them. It runs on vanilla OpenWrt 25.12.6: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts. This repository implements the [mesh-system plan](https://github.com/miercolesv/mesh-system/blob/main/docs/MASTER_IMPLEMENTATION_PLAN.md).
+One controller for every OpenWrt access point in the house. The main router (e.g. a GL.iNet Flint 2) manages the dumb wired APs (e.g. Cudy M3000 / WR3000H AX3000) and coordinates roaming between them. It runs on vanilla OpenWrt 25.12: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts.
 
 **→ [Install and use guide](docs/GUIDE.md)**: from installation to everyday use, roaming, channel surveys, troubleshooting and removal.
 
@@ -10,10 +10,10 @@ One controller for every OpenWrt access point in the house. The main router (her
 
 | Area | What you get |
 | --- | --- |
-| Manage APs | One shared SSID, security and 802.11r/k/v profile for every AP. Preview, then roll out to a first AP before the rest. Each AP restores its old settings by itself if a change isn't confirmed within 90 s. Revision history, rollback, and catch-up for APs that were offline. |
+| Manage APs | One shared SSID, security and 802.11r/k/v profile for every AP. Preview, then roll out to a first AP before the rest. Each AP restores its old settings by itself if a change isn't confirmed within 90 s. Edit AP names, wiring, expected speeds, maintenance and First AP role directly in LuCI, with automatic First AP promotion on removal. |
 | Set up and add APs | All in LuCI: choose each node's networks, make the router the controller, discover and pair APs with a one-time code. Each AP gets two restricted keys and no shell access. |
-| Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges, clients, airtime. Alerts for slow links, weak clients and APs that aren't serving. |
-| Roam | Shadow mode (default) records what the policy would do while usteer stays in charge. Opt-in active mode makes the controller the only steering authority: APs measure their clients with beacon reports, the controller sends voluntary 802.11v transitions and keeps 802.11k neighbour lists in step. |
+| Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges (with one-click apply), DHCP device names & IPs, per-AP steering mode visibility, clients and airtime. Alerts for slow links, weak clients and APs that aren't serving. |
+| Roam | Shadow mode (default) records what the policy would do while usteer stays in charge. Opt-in active mode makes the controller the only steering authority: APs measure clients with beacon reports, and the controller uses Deco/ASUS-inspired steering (exact BTM dialog correlation, sticky-client freeze, adaptive per-client thresholds, uplink & hop-aware multi-candidate BTM, selectable sensitivity profiles, per-client exclusions/preferred APs, and gentle 5 GHz → 2.4 GHz emergency fallback). |
 | Channels | `mesh-radio survey` measures a radio. LuCI ranks the channels for that AP and never changes them itself. |
 | Diagnose | `mesh-diag` shows radio, hostapd, sync, service and resource state, and is safe to share. |
 

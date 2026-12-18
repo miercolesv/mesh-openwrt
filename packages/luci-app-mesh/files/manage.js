@@ -116,12 +116,15 @@ return view.extend({
             ui.showModal('Edit ' + n.label, [box, actions]);
         }
         function report(data) {
-            const t = grid(['Access point', 'Role', 'Steering', 'Revision', 'Last result', 'Age', ''],
-                data.nodes.map(n => [n.label, n.id === data.controller ? 'Controller' :
-                    n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only',
-                    [n.live_steering || null, n.roam_disabled ? 'paused' : null].filter(Boolean).join(' · ') || null,
-                    n.revision, n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
-                    n.age == null ? null : n.age + 's', null]));
+            const t = grid(['Access point', 'Role', 'Revision', 'Last result', 'Age', ''],
+                data.nodes.map(n => {
+                    const baseRole = n.id === data.controller ? 'Controller' :
+                        n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only';
+                    const role = [baseRole, n.live_steering || null, n.roam_disabled ? 'paused' : null].filter(Boolean).join(' · ');
+                    return [n.label, role, n.revision,
+                        n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
+                        n.age == null ? null : n.age + 's', null];
+                }));
             // Edit button for every node; Remove button for every AP (controller stays).
             data.nodes.forEach((n, i) => {
                 const cell = t.tBodies[0].rows[i].lastElementChild;

@@ -1,4 +1,4 @@
-# Fast roaming and active steering · 0.7.0
+# Fast roaming and active steering · 0.8.0
 
 Two layers turn the dumb APs into one roaming network:
 
@@ -34,9 +34,14 @@ All receivers must run 0.7.0. A profile with roaming options travels as message 
 
 ### What it does
 
-- **Measurement.** Each AP asks its weak clients (below −65 dBm) for 802.11k beacon reports. It sends at most one request per client every 10 seconds and one per second per AP, using active scans where the client supports them. Reports and transition responses arrive as hostapd notifications. The agent streams them to the controller in the same format as before.
-- **Decision.** The controller runs the policy unchanged from shadow mode. It requires three weak readings, three paired reports showing at least 6 dB gain, a same-band target on another AP, no transfer of 5 Mbit/s or more unless the gain is 12 dB, a 30-second cooldown after any move, and backoff of 60–300 seconds after refusals.
-- **Action.** For each "would suggest" decision, mesh-roam queues one request. The mesh-sync controller checks that it is fresh (≤3 s) and matches the published revision. It gets the target AP's own neighbour report, then asks the source AP to send one BSS transition request with *disassociation imminent* off and timer zero. The AP refuses the request if steering is not enabled locally, another steering daemon is running, 802.11v is off, the client is not associated or lacks BTM support, the client was steered in the last 30 seconds, or the AP sent a request in the last 5 seconds.
+- **Measurement.** Each AP asks its weak clients (below −65 dBm) for 802.11k beacon reports. It sends at most one request per client every 10 seconds and one per second per AP, using active scans where the client supports them. Operating-class hints from `/var/run/mesh-sync/neighbors.json` reload dynamically; critically weak 5 GHz clients (≤ −80 dBm) also sweep 2.4 GHz (class 81) for emergency fallback. Reports and transition responses (with dialog tokens) arrive as hostapd notifications.
+- **Decision.** Selectable roaming sensitivity (`sensitive` / `normal` / `lazy`, configured in LuCI or `meshsync.local.roam_profile`). Defaults (`normal`): 3 weak readings below −70 dBm, 3 paired reports showing at least 6 dB gain, a same-band target on another AP, no transfer of 5 Mbit/s or more unless gain is ≥ 12 dB or signal drops to ≤ −80 dBm, a 30-second move cooldown, and exponential backoff (60–300 s) on refusals, ignored requests, and quick returns within 60 s.
+  - **Adaptive per-client thresholds:** repeated failures or ping-pong tighten a client's trigger RSSI and required gain (within safe bounds); clean roams that stay past 60 s gently relax them.
+  - **Sticky-client freeze:** after 3 failed attempts while RSSI moves less than 3 dB, steering freezes for up to 300 s and unfreezes immediately once the client moves (|ΔRSSI| ≥ 3 dB).
+  - **Uplink & hop awareness:** degraded uplinks (< 1 Gbps vs ≥ 1 Gbps) require +6 dB extra gain; steering toward the root or a faster uplink needs slightly less.
+  - **Emergency 5 GHz → 2.4 GHz fallback:** only when 5 GHz signal is ≤ −80 dBm with no qualifying 5 GHz target and a strong 2.4 GHz target (≥ −70 dBm, ≥ +4 dB above normal gain).
+  - **Per-client rules:** exclude specific clients from steering or set a preferred AP in LuCI (stored as `meshmon` `client` sections).
+- **Action.** For each decision, `mesh-roam` queues up to 3 ranked candidates. `mesh-sync` collects each candidate's neighbour report and asks the source AP to send one voluntary BSS transition request (`disassociation_imminent=false`, timer `0`). Exact dialog tokens correlate responses (5 s response deadline) and associations (10 s association deadline).
 - **Neighbour lists.** On each 30-second pass the controller collects every managed BSS's neighbour report and installs the others in each AP's hostapd with `rrm_nr_set`. usteer used to do this. It only contacts APs that verified the current revision. Unchanged lists are re-sent every 2 minutes, which restores them after a hostapd restart.
 
 Outcomes show under LuCI → Status → Mesh topology → Roaming: **Transition requests** lists what was sent and **Recent outcomes** shows the associations observed afterwards.

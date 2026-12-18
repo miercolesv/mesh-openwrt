@@ -1,4 +1,4 @@
-# mesh-code 0.7.0: install and use guide
+# mesh-openwrt 0.8.0: install and use guide
 
 17 December 2026 · OpenWrt 25.12.6
 
@@ -56,7 +56,7 @@ No `--allow-untrusted`: if `apk update` prints `UNTRUSTED signature` for the mes
 
 Use this when the Flint already has a published profile, for example revision 1. Keep your IDs, keys, targets and canary. Don’t reinitialize or republish. Wait until `mesh-sync status` shows no rollout in progress.
 
-1. Open a terminal on your Linux or macOS computer in the extracted mesh-0.7.0 folder.
+1. Open a terminal on your Linux or macOS computer in the extracted mesh-0.8.0 folder.
 2. Run the lines below one at a time, with your addresses. `install-node.sh` checks each APK against SHA256SUMS, copies it over SSH and installs it with the new dependency. Upgrade the Flint first, because older controllers reject newer agent streams.
 
 ```sh
@@ -101,13 +101,13 @@ ssh root@192.0.2.2 '[ -z "$(uci -q get meshsync.local.id)" ] || /etc/init.d/mesh
 ssh root@192.0.2.1 '/etc/init.d/meshmon restart && mesh-sync status'
 ```
 
-`apk list -I | grep -E '^(mesh-|luci-app-mesh)'` shows the installed versions. apk only installs a version higher than the installed one. Each release on the feed has a new `-rN` (for example 0.7.0-r2), and the publishing script refuses to publish a version that isn't higher. raw.githubusercontent.com can take a few minutes to serve a new release. If `apk upgrade` finds nothing right after a release, run `apk update` again a little later.
+`apk list -I | grep -E '^(mesh-|luci-app-mesh)'` shows the installed versions. apk only installs a version higher than the installed one. Each release on the feed has a new `-rN` (for example 0.8.0-r2), and the publishing script refuses to publish a version that isn't higher. raw.githubusercontent.com can take a few minutes to serve a new release. If `apk upgrade` finds nothing right after a release, run `apk update` again a little later.
 
 ## Install in a new house
 
 Everything after installing the packages happens in LuCI. You set up the Flint as the controller, then add the APs one at a time. The first AP you add becomes the first to receive every change after that. The example uses floor1 first.
 
-**1. Install the packages** from the extracted mesh-0.7.0 folder on your computer:
+**1. Install the packages** from the extracted mesh-0.8.0 folder on your computer:
 
 ```sh
 sh install-node.sh --controller 192.0.2.1    # Flint
@@ -210,7 +210,7 @@ In active mode the controller is the only steering authority. Each AP asks its w
 
 After any move there is a 30-second cooldown. After a refusal the controller waits 60 to 300 seconds before asking that client again. The default is shadow mode: decisions are recorded, nothing is sent, and usteer stays in charge.
 
-**Before enabling:** all nodes on 0.7.0, fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
+**Before enabling:** all nodes on 0.8.0, fast roaming published and verified, and a usteer baseline recorded (see the walk test below). Start with one pair of APs.
 
 **Enable** on the Flint and on every AP that takes part: open **Network → Mesh node** and select **Switch to active steering** (or run `mesh-sync steering active`).
 
