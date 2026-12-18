@@ -446,12 +446,11 @@ exec "$d/exec" receive
         r = self.web('remove', 1, id='hall')
         self.assertEqual((r['state'], r['canary']), ('removed', 'floor1'))
         self.assertIn("option canary 'floor1'", (d / 'meshsync').read_text())
-        # Verify new meshsync rpcd admin methods (edit_node, client_rule, set_roam, reconnect).
+        # Verify meshsync rpcd admin methods (edit_node, reconnect).
         code = (SRC.parents[2] / 'luci-app-mesh/files/meshsync').read_text()
         rpc_uc = d / 'admin_rpc.uc'
         rpc_uc.write_text(code.replace("require('ubus').connect()", "({call:()=>({})})")
                           .replace('/var/run/mesh-sync/', str(d) + '/run/')
-                          .replace('/var/run/meshmon/', str(d) + '/run/')
                           .replace('/etc/mesh-sync/', str(d) + '/data/')
                           .replace('/etc/init.d/meshmon reload', 'true')
                           .replace('/etc/init.d/meshmon restart', 'true')
@@ -460,20 +459,13 @@ exec "$d/exec" receive
                           '\nprint(sprintf("%J", api.meshsync[ARGV[0]].call({args:json(ARGV[1])})));')
         call_rpc = lambda m, **a: json.loads(subprocess.check_output(UC + [rpc_uc, m, json.dumps(a)], text=True))
         self.assertEqual(call_rpc('edit_node', id='floor1', label='Upstairs', parent='flint', port='eth0',
-                                  min_mbps='2500', roam_disabled=True, canary=False)['state'], 'saved')
+                                  min_mbps='2500', canary=False)['state'], 'saved')
         self.assertEqual(call_rpc('edit_node', id='floor1', parent='floor1')['error'], 'invalid-parent')
-        self.assertEqual(call_rpc('client_rule', mac='02:00:00:00:01:0c', name='Living TV',
-                                  steer=False, prefer='flint')['state'], 'saved')
-        self.assertEqual(call_rpc('set_roam', profile='sensitive'), dict(state='saved', profile='sensitive'))
-        self.assertEqual(call_rpc('set_roam', profile='bogus')['error'], 'invalid-profile')
         self.assertEqual(call_rpc('reconnect'), dict(state='restarted'))
         summary = call_rpc('summary')
-        self.assertEqual(summary['roam_profile'], 'sensitive')
         fl = next(x for x in summary['nodes'] if x['id'] == 'floor1')
-        self.assertEqual((fl['label'], fl['port'], fl['min_mbps'], fl['roam_disabled']),
-                         ('Upstairs', 'eth0', 2500, True))
-        self.assertIn("option name 'Living TV'", (d / 'meshmon').read_text())
-        self.assertIn("option steer '0'", (d / 'meshmon').read_text())
+        self.assertEqual((fl['label'], fl['port'], fl['min_mbps']),
+                         ('Upstairs', 'eth0', 2500))
 
     def test_setup_controller_from_luci(self):
         d = self.base / 'flint'
@@ -539,248 +531,30 @@ exec "$d/exec" receive
         self.assertEqual(self.web('publish', 0, token=q['token'])['state'], 'targets-changed')
         self.assertEqual(self.rpc('summary')['revision'], 0)
 
-    def trial_setup(self):
-        self.call('preview')
-        self.call('publish')
-        self.ids = ['02:00:00:00:00:11', '02:00:00:00:00:aa', '02:00:00:00:00:bb']
-        self.pair = ['hall', 'floor1', *self.ids]
-        self.sent = self.base / 'sent'
-        for node, source in [('hall', True), ('floor1', False)]:
-            d = self.base / node
-            path = d / 'wireless'
-            path.write_text(path.read_text().replace("config wifi-iface 'guest'",
-                " option bss_transition '1'\n option rrm_neighbor_report '1'\nconfig wifi-iface 'guest'"))
-            mock = """const fs=require('fs');
-let source = SOURCE, bssid='BSSID', mac='CLIENT';
-return {connect:()=>({
-    error:()=>null,
-    list:()=>fs.stat('DIR/compete') ? ['hostapd','usteer'] : ['hostapd'],
-    call:function(obj, method, args) {
-        if (obj=='service') return {network:{instances:{}}};
-        if (obj=='network.wireless') return {radio0:{up:true,
-            interfaces:[{section:'main', ifname:'phy0-ap0'}]}};
-        if (method=='get_status') return {status:'ENABLED', bssid, channel:36,
-            freq:5180, ssid:"Home's 5G"};
-        if (method=='get_clients') {
-            let clients={};
-            if (source != !!fs.stat('SENT'))
-                clients[mac]={authorized:true,assoc:true,extended_capabilities:[0,0,8]};
-            return {freq:5180,clients};
-        }
-        if (method=='rrm_nr_get_own')
-            return {value:[bssid,"Home's 5G",fs.stat('DIR/badnr') ? '0200000000bb00000000732409' :
-                replace(bssid,/:/g,'')+'00000000732409']};
-        if (method=='rrm_nr_set') {
-            fs.writefile('DIR/nr', sprintf('%J',args));
-            return null;
-        }
-        if (method=='bss_transition_request') {
-            fs.writefile('SENT',sprintf('%J',args));
-            return null;
-        }
-        die('unexpected call');
-    }
-})};"""
-            (d / 'ubus.uc').write_text(mock.replace('SOURCE', str(source).lower())
-                .replace('BSSID', self.ids[1 if source else 2]).replace('CLIENT', self.ids[0])
-                .replace('DIR', str(d)).replace('SENT', str(self.sent)))
-
-    def test_trial_one_voluntary_request(self):
-        self.trial_setup()
-        self.assertIn('ready', self.call('trial-check', *self.pair))
-        self.assertIn('approval-required', self.call('trial-run', *self.pair, ok=False))
-        self.assertFalse(self.sent.exists())
-        for node in self.pair[:2]:
-            self.call('trial-arm', *self.ids, node=node)
-        self.assertIn('target-authorized', self.call('trial-run', *self.pair))
-        msg = json.loads(self.sent.read_text())
-        self.assertFalse(msg['disassociation_imminent'])
-        self.assertFalse(msg['abridged'])
-        self.assertEqual(msg['disassociation_timer'], 0)
-        self.assertEqual(msg['addr'], self.ids[0])
-        self.assertEqual(len(msg['neighbors']), 1)
-        self.sent.unlink()
-        self.call('trial-run', *self.pair, ok=False)
-        self.assertFalse(self.sent.exists())
-
-    def test_trial_conflict_and_expiry(self):
-        self.trial_setup()
-        for node in self.pair[:2]:
-            self.call('trial-arm', *self.ids, node=node)
-        conflict = self.base / 'hall/compete'
-        conflict.touch()
-        self.assertIn('competing-steering', self.call('trial-run', *self.pair, ok=False))
-        conflict.unlink()
-        permit = self.base / 'floor1/run/trial-permit'
-        permit.write_text(json.dumps(dict(json.loads(permit.read_text()), until=0)))
-        self.assertIn('approval-required', self.call('trial-run', *self.pair, ok=False))
-        self.call('trial-cancel', node='hall')
-        self.assertFalse(self.sent.exists())
-        self.assertFalse((self.base / 'hall/run/trial-permit').exists())
-
-    def test_trial_ineligible_client_and_target(self):
-        self.trial_setup()
-        src = self.base / 'hall/ubus.uc'
-        src.write_text(src.read_text().replace('[0,0,8]', '[0,0,0]'))
-        self.assertIn('btm-unavailable', self.call('trial-check', *self.pair, ok=False))
-        self.assertIn('invalid-pair', self.call('trial-run', 'hall', 'hall', *self.ids, ok=False))
-        self.assertFalse(self.sent.exists())
-
-    def test_trial_rejects_bad_report_and_repeated_run(self):
-        self.trial_setup()
-        self.assertIn(self.ids[1], self.call('trial-radios', node='hall'))
-        for node in self.pair[:2]:
-            self.call('trial-arm', *self.ids, node=node)
-        (self.base / 'floor1/badnr').touch()
-        target = self.base / 'floor1/ubus.uc'
-        original = target.read_text()
-        target.write_text(original.replace('0200000000bb', '0200000000cc'))
-        self.assertIn('bad-neighbor-report', self.call('trial-run', *self.pair, ok=False))
-        self.assertFalse(self.sent.exists())
-        target.write_text(original)
-        (self.base / 'floor1/badnr').unlink()
-        self.call('trial-run', *self.pair)
-        self.sent.unlink()
-        for node in self.pair[:2]:
-            self.call('trial-arm', *self.ids, node=node)
-        self.assertIn('trial-cooldown', self.call('trial-run', *self.pair, ok=False))
-        self.assertFalse(self.sent.exists())
-
-
-class Steering(Sync):
-    """Active mode: queued transitions and 802.11k neighbour lists."""
-
-    def setUp(self):
-        super().setUp()
-        self.trial_setup()
-        for node in ('flint', 'hall', 'floor1'):
-            with (self.base / node / 'meshsync').open('a') as f:
-                f.write(" option steering 'active'\n")
-
-    def queue(self, at=None, **kw):
-        import time
-        q = {'at': int(time.monotonic()) if at is None else at, 'revision': 1, 'mac': self.ids[0],
-             'src': self.ids[1], 'dst': self.ids[2], 'from': 'hall', 'to': 'floor1'}
-        q.update(kw)
-        (self.base / 'flint/run/steer').write_text(json.dumps(q))
-
-    def test_one_voluntary_transition(self):
-        self.queue()
-        self.assertIn('submitted', self.call('steer'))
-        msg = json.loads(self.sent.read_text())
-        self.assertEqual((msg['addr'], msg['disassociation_imminent'], msg['disassociation_timer']),
-                         (self.ids[0], False, 0))
-        self.assertEqual(msg['neighbors'], ['0200000000bb00000000732409'])
-        self.assertFalse((self.base / 'flint/run/steer').exists())
-        log = json.loads((self.base / 'flint/run/steer-log').read_text())['items']
-        self.assertEqual((log[-1]['state'], log[-1]['from'], log[-1]['to']), ('submitted', 'hall', 'floor1'))
-        # The source AP enforces its own per-station cooldown.
-        self.sent.unlink()
-        self.queue()
-        self.assertIn('source-station-cooldown', self.call('steer'))
-        self.assertFalse(self.sent.exists())
-
-    def test_refusals(self):
-        import fcntl
-        self.queue(at=0)
-        self.assertIn('stale-request', self.call('steer', ok=False))
-        log = json.loads((self.base / 'flint/run/steer-log').read_text())['items']
-        self.assertEqual(log[-1]['state'], 'stale-request')
-        self.call('steer')  # empty queue is idle
-        # Holding controller.lock (e.g. slow reconcile) must not block steer.
-        with open(self.base / 'flint/run/controller.lock', 'a') as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.queue()
-            self.assertIn('submitted', self.call('steer'))
-        (self.base / ('hall/run/steer-' + self.ids[0].replace(':', ''))).unlink()
-        (self.base / 'hall/run/steer-last').unlink()
-        self.sent.unlink()
-        path = self.base / 'floor1/meshsync'
-        path.write_text(path.read_text().replace(" option steering 'active'\n", ''))
-        self.queue()
-        self.assertIn('target-steering-not-enabled', self.call('steer'))
-        path.write_text(path.read_text() + " option steering 'active'\n")
-        (self.base / 'hall/compete').touch()
-        self.queue()
-        self.assertIn('source-competing-steering', self.call('steer'))
-        self.queue(revision=7)
-        self.assertIn('stale-request', self.call('steer', ok=False))
-        self.assertFalse(self.sent.exists())
-
-    def test_neighbor_lists(self):
-        self.call('reconcile')
-        hall = json.loads((self.base / 'hall/nr').read_text())['list']
-        floor1 = json.loads((self.base / 'floor1/nr').read_text())['list']
-        self.assertEqual([x[0] for x in hall], [self.ids[2]])
-        self.assertEqual([x[0] for x in floor1], [self.ids[1]])
-        self.assertEqual(hall[0][2], '0200000000bb00000000732409')
-        hint = json.loads((self.base / 'hall/run/neighbors.json').read_text())
-        self.assertEqual(hint['classes'], [115])
-        # Unchanged lists are not resent within two minutes.
-        (self.base / 'hall/nr').unlink()
-        self.call('reconcile')
-        self.assertFalse((self.base / 'hall/nr').exists())
-
-    def test_multi_candidate_and_2g_fallback(self):
-        # Multi-candidate request prepares multiple targets and passes their reports.
-        self.queue(candidates=[dict(dst=self.ids[2], to='floor1'), dict(dst=self.ids[2], to='floor1')])
-        self.assertIn('submitted', self.call('steer'))
-        msg = json.loads(self.sent.read_text())
-        self.assertEqual(len(msg['neighbors']), 2)
-        # Emergency 5 GHz -> 2.4 GHz fallback is accepted only with fallback=True.
-        self.sent.unlink()
-        (self.base / ('hall/run/steer-' + self.ids[0].replace(':', ''))).unlink()
-        (self.base / 'hall/run/steer-last').unlink()
-        ubus = (self.base / 'floor1/ubus.uc')
-        ubus.write_text(ubus.read_text().replace('freq:5180', 'freq:2412'))
-        self.queue()
-        self.assertIn('source-band-mismatch', self.call('steer'))
-        self.queue(fallback=True)
-        self.assertIn('submitted', self.call('steer'))
-
-
-# Steering reuses the Sync fixtures but not its tests.
-for _name in dir(Sync):
-    if _name.startswith('test_') and _name not in Steering.__dict__:
-        setattr(Steering, _name, None)
-
 
 class RadioControl(Sync):
-    """Centralized per-AP channel and bandwidth (htmode) control."""
+    """Centralized per-AP channel, bandwidth, TX power, and country control."""
 
     def setUp(self):
         super().setUp()
-        self.trial_setup()
+        self.call('preview')
+        self.call('publish')
+        mock = """const fs=require('fs');
+return { connect: () => ({ call: function(obj, method) {
+    if (obj=='network.wireless') return {radio0:{up:!fs.stat('DIR/failradio'),
+        retry_setup_failed:!!fs.stat('DIR/failradio'),
+        interfaces:[{section:'main', ifname:'phy0-ap0'}]}};
+    if (method=='get_status') return {status:fs.stat('DIR/dfsradio') ? 'DFS' : 'ENABLED',
+        bssid:'02:00:00:00:00:aa', channel:36, freq:5180, ssid:"Home's 5G"};
+    return {};
+} }) };"""
         for node in ('flint', 'hall', 'floor1'):
-            with (self.base / node / 'meshsync').open('a') as f:
-                f.write(" option steering 'active'\n")
             w = self.base / node / 'wireless'
             text = w.read_text()
             if "option band '5g'" not in text:
                 w.write_text(text.replace("config wifi-device 'radio0'\n",
                     "config wifi-device 'radio0'\n\toption band '5g'\n\toption channel '36'\n\toption htmode 'HE80'\n\toption country 'PA'\n"))
-            ub = self.base / node / 'ubus.uc'
-            ub.write_text(ub.read_text().replace(
-                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
-                "").replace(
-                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
-                ""))
-            # Add dynamic status hooks for dfs and retry_setup_failed markers.
-            code = ub.read_text()
-            code = code.replace(
-                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}}; ",
-                "")
-            d = str(self.base / node)
-            code = code.replace(
-                "if (obj=='network.wireless') return {radio0:{up:true,\n            interfaces:[{section:'main', ifname:'phy0-ap0'}]}};",
-                f"if (obj=='network.wireless') return {{radio0:{{up:!fs.stat('{d}/failradio'),"
-                f"retry_setup_failed:!!fs.stat('{d}/failradio'),"
-                f"interfaces:[{{section:'main', ifname:'phy0-ap0'}}]}}}};"
-            ).replace(
-                "if (method=='get_status') return {status:'ENABLED', bssid, channel:36,\n            freq:5180, ssid:\"Home's 5G\"};",
-                f"if (method=='get_status') return {{status:fs.stat('{d}/dfsradio') ? 'DFS' : 'ENABLED', bssid, channel:36,\n            freq:5180, ssid:\"Home's 5G\"}};"
-            )
-            ub.write_text(code)
+            (self.base / node / 'ubus.uc').write_text(mock.replace('DIR', str(self.base / node)))
 
     def test_list_and_validation(self):
         out = json.loads(self.call('radios'))

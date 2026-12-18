@@ -9,8 +9,7 @@ const submit = rpc.declare({ object:'meshsync', method:'submit', params:['action
 const result = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
 const setup = rpc.declare({ object:'meshsync', method:'setup', reject:true });
 const editNode = rpc.declare({ object:'meshsync', method:'edit_node',
-    params:['id','label','parent','port','min_mbps','roam_disabled','canary'], reject:true });
-const setRoamProfile = rpc.declare({ object:'meshsync', method:'set_roam', params:['profile'], reject:true });
+    params:['id','label','parent','port','min_mbps','canary'], reject:true });
 const reconnectStreams = rpc.declare({ object:'meshsync', method:'reconnect', reject:true });
 
 function el(tag, cls, text) {
@@ -85,13 +84,6 @@ return view.extend({
                 spd = field(box, 'edit-speed', 'Expected uplink (Mbps)', n.min_mbps ? String(n.min_mbps) : '');
                 spd.placeholder = '1000 (default) or 2500';
             }
-            const mWrap = el('div', 'cbi-value'), maint = el('input');
-            maint.type = 'checkbox';
-            maint.id = 'mesh-edit-maint';
-            maint.checked = !!n.roam_disabled;
-            mWrap.append(el('label', 'cbi-value-title', 'Roaming maintenance'), el('div', 'cbi-value-field'));
-            mWrap.lastElementChild.append(maint, ' Exclude this AP from roaming steering');
-            box.append(mWrap);
             if (n.id !== data.controller && n.enrolled && n.id !== data.canary) {
                 const cWrap = el('div', 'cbi-value');
                 can = el('input');
@@ -106,7 +98,7 @@ return view.extend({
                 button('Save', 'apply', async () => {
                     try {
                         const r = await editNode(n.id, lbl.value, par ? par.value : undefined, prt ? prt.value : undefined,
-                            spd ? spd.value : undefined, maint.checked, can ? can.checked : undefined);
+                            spd ? spd.value : undefined, can ? can.checked : undefined);
                         if (r?.error) throw Error(r.error);
                         ui.hideModal();
                         notify('Updated ' + n.id + '.');
@@ -118,9 +110,8 @@ return view.extend({
         function report(data) {
             const t = grid(['Access point', 'Role', 'Revision', 'Last result', 'Age', ''],
                 data.nodes.map(n => {
-                    const baseRole = n.id === data.controller ? 'Controller' :
+                    const role = n.id === data.controller ? 'Controller' :
                         n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only';
-                    const role = [baseRole, n.live_steering || null, n.roam_disabled ? 'paused' : null].filter(Boolean).join(' · ');
                     return [n.label, role, n.revision,
                         n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
                         n.age == null ? null : n.age + 's', null];
@@ -307,17 +298,7 @@ return view.extend({
             status = el('div');
             live.append(status);
             const syncBar = el('div', 'cbi-page-actions');
-            const profSel = field(live, 'roam-profile', 'Roaming sensitivity', model.roam_profile || 'normal', [
-                ['sensitive', 'Sensitive (2 samples, -68 dBm, 5 dB)'],
-                ['normal', 'Normal (3 samples, -70 dBm, 6 dB)'],
-                ['lazy', 'Lazy (5 samples, -74 dBm, 8 dB)']]);
-            syncBar.append(button('Save sensitivity', 'action', async () => {
-                try {
-                    const r = await setRoamProfile(profSel.value);
-                    if (r?.error) throw Error(r.error);
-                    notify('Roaming sensitivity set to ' + profSel.value + '.');
-                } catch (e) { notify('Could not save sensitivity — ' + e.message, true); }
-            }), ' ', button('Reconnect monitoring', 'neutral', async () => {
+            syncBar.append(button('Reconnect monitoring', 'neutral', async () => {
                 try {
                     const r = await reconnectStreams();
                     if (r?.error) throw Error(r.error);

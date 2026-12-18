@@ -87,8 +87,7 @@ function status() {
     for (let l in split(fs.readfile('/etc/dropbear/authorized_keys') || '', '\n'))
         if (match(l, /^command="\/usr\/bin\/mesh-(agent [A-Za-z0-9_]+ stream|sync receive)",/)) paired = true;
     return {
-        node:{ id:cfg.id ?? null, controller:cfg.controller == '1', canary:cfg.canary ?? null,
-            steering:cfg.steering == 'active' ? 'active' : 'shadow', targets },
+        node:{ id:cfg.id ?? null, controller:cfg.controller == '1', canary:cfg.canary ?? null, targets },
         sync:{ revision:agent?.revision ?? null, pending:agent?.pending?.revision ?? null,
             failed:agent?.failed ?? null, enrolled:!!agent?.epoch, paired },
         sections, pair, surveys, survey_running, survey_error,
@@ -151,13 +150,6 @@ function pair(req) {
     return { state:'started' };
 }
 
-function steering(req) {
-    let mode = req.args.mode;
-    if (mode !== 'active' && mode !== 'shadow') return { error:'invalid-mode' };
-    let r = shell('/usr/bin/mesh-sync steering ' + mode);
-    return r.rc == 0 ? { state:mode, message:trim(r.out) } : { error:'steering-refused', message:trim(r.out) };
-}
-
 function survey(req) {
     let dev = req.args.dev;
     if (type(dev) != 'string' || !match(dev, /^[a-zA-Z0-9_.-]{1,15}$/) ||
@@ -180,7 +172,6 @@ function leave() {
     if (agent?.pending) return { error:'change-pending' };
     let pid = running(run + 'pair.pid');
     if (pid) shell('kill ' + pid);
-    if (cfg.steering == 'active') shell('/usr/bin/mesh-sync steering shadow');
     let path = '/etc/dropbear/authorized_keys', old = fs.readfile(path) || '', removed = 0;
     let kept = filter(split(old, '\n'), function(l) {
         let mesh = match(l, /^command="\/usr\/bin\/mesh-(agent [A-Za-z0-9_]+ stream|sync receive)",/);
@@ -193,8 +184,6 @@ function leave() {
             !fs.rename(path + '.new', path)) return { error:'write-failed' };
     }
     fs.unlink('/etc/mesh-sync/agent.json');
-    fs.unlink(run + 'trial-permit');
-    fs.unlink(run + 'neighbors.json');
     return { state:'left', keys_removed:removed };
 }
 
@@ -212,7 +201,6 @@ return { meshnode: {
     status: { call:info },
     configure: { args:{ id:'', targets:[] }, call:configure },
     pair: { args:{ action:'' }, call:pair },
-    steering: { args:{ mode:'' }, call:steering },
     survey: { args:{ dev:'' }, call:survey },
     leave: { call:leave },
     diag: { call:diag }

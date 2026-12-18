@@ -5,14 +5,8 @@
 'require ui';
 
 const read = rpc.declare({ object:'meshmon', method:'status', reject:true });
-
-const readRoaming = rpc.declare({ object:'meshmon', method:'roaming', reject:true });
 const editNode = rpc.declare({ object:'meshsync', method:'edit_node',
-    params:['id','label','parent','port','min_mbps','roam_disabled','canary'], reject:true });
-const saveClientRule = rpc.declare({ object:'meshsync', method:'client_rule',
-    params:['mac','name','steer','prefer'], reject:true });
-const setRoamProfile = rpc.declare({ object:'meshsync', method:'set_roam', params:['profile'], reject:true });
-const reconnectStreams = rpc.declare({ object:'meshsync', method:'reconnect', reject:true });
+    params:['id','label','parent','port','min_mbps','canary'], reject:true });
 const syncSubmit = rpc.declare({ object:'meshsync', method:'submit', params:['action','payload'], reject:true });
 const syncResult = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
 
@@ -66,7 +60,6 @@ function alerts(n) {
     if (n.uplink === 'down') items.push('Uplink down');
     if (n.uplink === 'unmapped') items.push('Check uplink port');
     if (n.weak) items.push(n.weak + ' weak signal' + (n.weak === 1 ? '' : 's'));
-    if (n.roam_disabled) items.push('Roaming paused');
     if (!items.length) return '—';
     const list = el('div');
     for (const text of items) {
@@ -108,52 +101,8 @@ function stationCell(mac, name, ip) {
     box.append(el('div', '', sub));
     return box;
 }
-function editClientRule(c, nodes, onDone) {
-    const wrap = el('div');
-    const nameRow = el('div', 'cbi-value'), nameInput = el('input', 'cbi-input-text');
-    nameInput.id = 'mesh-cli-name';
-    nameInput.value = c.name || '';
-    nameInput.placeholder = 'Optional device name';
-    nameRow.append(el('label', 'cbi-value-title', 'Device name'), el('div', 'cbi-value-field'));
-    nameRow.lastElementChild.append(nameInput);
-    const steerRow = el('div', 'cbi-value'), steerBox = el('input');
-    steerBox.type = 'checkbox';
-    steerBox.id = 'mesh-cli-steer';
-    steerBox.checked = c.steer !== false;
-    steerRow.append(el('label', 'cbi-value-title', 'Mesh steering'), el('div', 'cbi-value-field'));
-    steerRow.lastElementChild.append(steerBox, ' Allow controller to steer this device');
-    const prefRow = el('div', 'cbi-value'), prefSel = el('select', 'cbi-input-select');
-    prefSel.id = 'mesh-cli-prefer';
-    prefSel.add(new Option('Automatic (best AP)', ''));
-    for (const n of nodes) prefSel.add(new Option(n.label, n.id));
-    prefSel.value = c.prefer || '';
-    prefRow.append(el('label', 'cbi-value-title', 'Preferred AP'), el('div', 'cbi-value-field'));
-    prefRow.lastElementChild.append(prefSel);
-    wrap.append(el('p', '', c.mac + (c.ip ? ' · ' + c.ip : '')), nameRow, steerRow, prefRow);
-    const actions = el('div', 'right');
-    const cancel = el('button', 'cbi-button cbi-button-neutral', 'Cancel');
-    cancel.type = 'button';
-    cancel.onclick = () => ui.hideModal();
-    const save = el('button', 'cbi-button cbi-button-apply', 'Save');
-    save.type = 'button';
-    save.onclick = async () => {
-        save.disabled = true;
-        try {
-            const r = await saveClientRule(c.mac, nameInput.value.trim(), steerBox.checked, prefSel.value);
-            if (r?.error) throw Error(r.error);
-            ui.hideModal();
-            onDone();
-        } catch (e) {
-            save.disabled = false;
-            ui.addNotification(null, el('p', '', 'Could not save client rule: ' + e.message), 'danger');
-        }
-    };
-    actions.append(cancel, ' ', save);
-    ui.showModal('Client preferences', [wrap, actions]);
-}
-function clients(nodes, onRuleSaved, allNodes) {
+function clients(nodes) {
     const rows = [];
-    const lookup = allNodes || nodes;
     for (const n of nodes) {
         if (!n.radios) continue;
         for (const c of n.clients || []) {
@@ -162,24 +111,12 @@ function clients(nodes, onRuleSaved, allNodes) {
         }
     }
     rows.sort((a,b) => (a.c.signal_dbm ?? 0) - (b.c.signal_dbm ?? 0));
-    const labelOf = id => lookup.find(x => x.id === id)?.label || id;
-    return table(['Station', 'AP', 'Radio', 'Signal', 'TX / RX Mbps', 'Steering'],
+    return table(['Station', 'AP', 'Radio', 'Signal', 'TX / RX Mbps'],
         rows.map(({n,c,r}) => {
-            const pref = el('div');
-            if (c.steer === false) pref.append(el('span', 'label warning', 'Off'), ' ');
-            else if (c.prefer) pref.append(el('span', 'label notice', 'Prefer ' + labelOf(c.prefer)), ' ');
-            if (onRuleSaved) {
-                const b = el('button', 'cbi-button cbi-button-neutral', 'Rule');
-                b.type = 'button';
-                b.onclick = () => editClientRule(c, lookup, onRuleSaved);
-                pref.append(b);
-            } else if (!pref.childNodes.length) {
-                pref.textContent = 'Auto';
-            }
             const radio = r?.channel != null ? c.dev + ' · ch ' + r.channel : c.dev;
             return [stationCell(c.mac, c.name, c.ip), n.label, radio,
                 el('span', c.weak ? 'label warning' : '', display(c.signal_dbm, ' dBm')),
-                rate(c.tx_kbps) + ' / ' + rate(c.rx_kbps), pref];
+                rate(c.tx_kbps) + ' / ' + rate(c.rx_kbps)];
         }));
 }
 
@@ -544,100 +481,17 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
     showSurvey(box, survey, nodes, null, onRefresh);
 }
 
-function roaming(box, data, nodes, onRefresh) {
-    const active = data?.mode === 'active';
-    box.append(el('h3', '', active ? 'Roaming · Active steering' : 'Roaming · Shadow mode'),
-        el('p', '', active ?
-            'The controller is the only steering authority. It sends voluntary 802.11v requests (up to 3 ranked targets, adaptive per-client thresholds and sticky-client freeze), never a forced disconnect.' :
-            'Observation only. Existing steering settings stay in control. A suggestion sends no request.'));
-    if (!data || data.unavailable || !data.revision) {
-        box.append(el('p', 'alert-message warning', 'Waiting for the roaming worker and a published profile.'));
-        return;
-    }
-    const label = id => nodes.find(n => n.id === id)?.label || id;
-    const controls = el('div', 'cbi-value');
-    const sel = el('select', 'cbi-input-select');
-    sel.id = 'mesh-roam-profile';
-    for (const [val, txt] of [['sensitive','Sensitive (2 samples, -68 dBm, 5 dB)'],
-        ['normal','Normal (3 samples, -70 dBm, 6 dB)'], ['lazy','Lazy (5 samples, -74 dBm, 8 dB)']])
-        sel.add(new Option(txt, val));
-    sel.value = data.profile || 'normal';
-    sel.onchange = async () => {
-        try {
-            const r = await setRoamProfile(sel.value);
-            if (r?.error) throw Error(r.error);
-            ui.addNotification(null, el('p', '', 'Roaming sensitivity set to ' + sel.value + '.'), 'info');
-            onRefresh();
-        } catch (e) { ui.addNotification(null, el('p', '', 'Profile update failed: ' + e.message), 'danger'); }
-    };
-    const reconn = el('button', 'cbi-button cbi-button-neutral', 'Reconnect streams');
-    reconn.type = 'button';
-    reconn.onclick = async () => {
-        reconn.disabled = true;
-        try {
-            const r = await reconnectStreams();
-            if (r?.error) throw Error(r.error);
-            ui.addNotification(null, el('p', '', 'Monitoring streams restarted.'), 'info');
-            onRefresh();
-        } catch (e) { ui.addNotification(null, el('p', '', 'Reconnect failed: ' + e.message), 'danger'); }
-        finally { reconn.disabled = false; }
-    };
-    controls.append(el('label', 'cbi-value-title', 'Sensitivity'), el('div', 'cbi-value-field'));
-    controls.lastElementChild.append(sel, ' ', reconn);
-    box.append(el('p', '', 'Profile r' + data.revision + ' · sensitivity ' + (data.profile || 'normal') +
-        (active ? ' · AP measurements from ' : ' · usteer data from ') +
-        (data.sources.map(label).join(', ') || 'no APs')), controls);
-    if (active) {
-        const mismatched = nodes.filter(n => n.steering === 'shadow').map(n => n.label);
-        if (mismatched.length)
-            box.append(el('p', 'alert-message warning', 'Steering mode mismatch — ' + mismatched.join(', ') +
-                ' still reporting shadow mode. Switch them on their Mesh node page, then select Reconnect streams.'));
-    }
-    if (data.trial) {
-        const t = data.trial;
-        box.append(el('h3', '', 'Last operator trial'),
-            table(['Station','From','To','Observed result','Age'],
-                [[t.mac, label(t.from), label(t.to), t.state, display(t.age, 's')]]),
-            el('p', '', 'Authorization alone does not establish traffic recovery. Check the separate probe recording.'));
-    }
-    if (data.excluded.length)
-        box.append(el('p', 'alert-message warning', 'Excluded from comparison — ' + data.excluded.map(label).join(', ') +
-            '. Check agent version, synchronization status, maintenance and wired links.'));
-    box.append(el('h3', '', 'Current decisions'),
-        el('p', '', 'RSSI is measured by the serving AP. Gain compares paired client beacon reports. Adaptive thresholds adjust per client after failed or clean roams.'),
-        table(['Station', 'Serving AP', 'RSSI', active ? 'Limits' : 'usteer state', 'Candidate', 'Gain', 'Decision'],
-            data.clients.map(c => {
-                const badge = c.reason === 'would suggest' ?
-                    el('strong', 'label success', c.fallback ? 'would suggest (2.4G fallback)' : c.reason) :
-                    ['sticky client freeze', 'refusal backoff', 'steering disabled'].includes(c.reason) ?
-                        el('span', 'label warning', c.reason) : c.reason;
-                const col4 = active ? (c.thresh != null ? c.thresh + ' dBm / ' + (c.min_gain ?? 6) + ' dB' : '—') : c.baseline;
-                return [stationCell(c.mac, c.name, c.ip), label(c.source), display(c.signal, ' dBm'), col4,
-                    label(c.to), display(c.gain, ' dB'), badge];
-            })),
-        ...(active ? [el('h3', '', 'Transition requests'),
-            el('p', '', 'Submitted means the source AP sent the request. Whether the client moved shows under Recent outcomes.'),
-            table(['Age', 'Station', 'From', 'To', 'Result'],
-                (data.steers || []).slice().reverse().map(x => [display(x.age, 's'), stationCell(x.mac, x.name, null),
-                    label(x.from), label(x.to), x.state]))] : []),
-        el('h3', '', 'Recent outcomes'),
-        el('p', '', 'Moves are observed associations. Their cause and end-to-end service recovery are unknown.'),
-        table(['Age', 'Station', 'Observation', 'From', 'To'],
-            data.history.slice().reverse().map(e => [display(data.seen-e.at, 's'), stationCell(e.mac, e.name, null),
-                e.kind, label(e.from), label(e.to)])));
-}
-
 return view.extend({
     handleSaveApply:null, handleSave:null, handleReset:null,
     render() {
         const root = el('div'), head = el('h2', '', 'Mesh topology'), summary = el('p'),
             tabs = el('ul', 'cbi-tabmenu'), content = el('div', 'cbi-section');
         root.append(head, summary, tabs, content);
-        let mode = 'Topology', selected, shadow, survey, nodes = [], failed = false;
-        for (const label of ['Topology', 'Clients', 'Roaming', 'Radio advice']) {
+        let mode = 'Topology', selected, survey, nodes = [], failed = false;
+        for (const label of ['Topology', 'Clients', 'Radio advice']) {
             const li = el('li'), a = el('a', '', label);
             a.href = '#';
-            a.onclick = e => { e.preventDefault(); mode = label; draw(); if (mode === 'Roaming') refresh(); };
+            a.onclick = e => { e.preventDefault(); mode = label; draw(); };
             li.append(a);
             tabs.append(li);
         }
@@ -655,11 +509,10 @@ return view.extend({
                 return;
             }
             if (mode === 'Radio advice') return advice(content, nodes, survey, s => { survey = s; draw(); }, refresh);
-            if (mode === 'Roaming') return roaming(content, shadow, nodes, refresh);
             if (mode === 'Clients') {
                 content.append(el('h3', '', 'Connected clients'),
                     el('p', '', 'Weakest signal first. AP transmit and receive rates are PHY rates. Up to 64 stations per reporting AP.'),
-                    clients(nodes, refresh, nodes));
+                    clients(nodes));
                 return;
             }
             const n = nodes.find(item => item.id === selected) || nodes[0];
@@ -672,8 +525,7 @@ return view.extend({
                     b.onclick = () => { selected = item.id; draw(); };
                     const link = item.links?.find(l => l.dev === item.port);
                     const port = (item.port || 'Unset') + (item.inferred ? ' (inferred)' : '');
-                    const st = [item.state + (item.age == null ? '' : ' · ' + item.age + 's ago'),
-                        item.steering ? item.steering : null].filter(Boolean).join(' · ');
+                    const st = item.state + (item.age == null ? '' : ' · ' + item.age + 's ago');
                     return [b, path(item, nodes), item.parent ? port + ' · ' + speed(link) : '—',
                         st, item.sync ? syncState(item.sync) : null, alerts(item)];
                 })));
@@ -693,7 +545,7 @@ return view.extend({
                                 apply.onclick = async () => {
                                     apply.disabled = true;
                                     try {
-                                        const r = await editNode(item.id, undefined, o.parent, o.port || '', undefined, undefined, undefined);
+                                        const r = await editNode(item.id, undefined, o.parent, o.port || '', undefined, undefined);
                                         if (r?.error) throw Error(r.error);
                                         ui.addNotification(null, el('p', '', 'Updated saved wiring for ' + item.label + '.'), 'info');
                                         refresh();
@@ -731,13 +583,12 @@ return view.extend({
                             r.busy_pct == null ? null : r.busy_pct.toFixed(1) + '%', chart];
                     })),
                 table(['Ethernet', 'Speed', 'Duplex'], n.links.map(l => [l.dev, speed(l), l.duplex])),
-                clients([n], refresh, nodes));
+                clients([n]));
             if (n.warnings?.length) content.append(el('p', '', 'Missing readings — ' + n.warnings.join(', ')));
         }
         async function refresh() {
             try {
                 const data = await read();
-                shadow = mode === 'Roaming' ? await readRoaming().catch(() => null) : null;
                 if (!Array.isArray(data.nodes)) throw Error();
                 nodes = data.nodes;
                 failed = false;

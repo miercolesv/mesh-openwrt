@@ -6,7 +6,7 @@
 # binary such as the one from tools/build-host-tools.sh and have fakeroot on PATH.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.9.0-r2
+version=0.9.0-r3
 if [ -n "${STAGING_DIR_HOST:-}" ]; then
     export STAGING_DIR_HOST
     APK="$STAGING_DIR_HOST/bin/apk"
@@ -44,14 +44,13 @@ for name in mesh-agent mesh-controller luci-app-mesh luci-app-mesh-ap mesh-sync;
     src="packages/$name/files"
     case "$name" in
       mesh-agent)
-        deps="$deps ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci ucode-mod-uloop"
+        deps="$deps ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci"
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/mesh-diag" "$root/usr/sbin/mesh-diag"
         install -Dm755 "$src/mesh-radio" "$root/usr/sbin/mesh-radio" ;;
       mesh-controller)
         deps="$deps dropbear ucode-mod-uci"
         scripts="--script post-upgrade:$tmp/controller.sh"
-        install -Dm755 "$src/mesh-roam" "$root/usr/bin/mesh-roam"
         install -Dm755 "$src/$name" "$root/usr/bin/$name"
         install -Dm755 "$src/meshmon" "$root/etc/init.d/meshmon" ;;
       mesh-sync)

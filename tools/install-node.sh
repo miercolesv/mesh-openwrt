@@ -42,7 +42,7 @@ if [ -z "$version" ]; then
         break
     done
 fi
-: "${version:=0.9.0-r2}"
+: "${version:=0.9.0-r3}"
 case "$version" in ''|*[!A-Za-z0-9._+-]*)
     echo "invalid package version: $version" >&2
     exit 2 ;;
@@ -81,7 +81,7 @@ case "$node" in *@*) ;; *) target="root@$node" ;; esac
 
 # scp -O uses the legacy protocol, because the routers have no sftp server.
 scp -O "$@" "$target:/tmp/"
-cmd="apk update && apk add ucode-mod-socket ucode-mod-digest ucode-mod-uloop && apk add --allow-untrusted$remote"
+cmd="apk update && apk add ucode-mod-socket ucode-mod-digest && apk add --allow-untrusted$remote"
 [ "$restart" = 1 ] && cmd="$cmd && { [ -z \"\$(uci -q get meshsync.local.id)\" ] || /etc/init.d/meshsync restart; }"
 cmd="$cmd && apk info -v | grep -E '^(mesh-|luci-app-mesh)'"
 # shellcheck disable=SC2029 # the command is meant to be built here and run there

@@ -13,165 +13,6 @@ if (!length(boot)) {
     warn('boot ID unavailable\n');
     exit(1);
 }
-// Active steering mode: with a local opt-in this AP measures for itself
-// instead of reading usteer, which must then be stopped. It subscribes to
-// the managed hostapd objects for beacon reports and transition responses
-// and asks weak, capable stations for beacon reports. The stream format is
-// unchanged, so the controller cannot tell the sources apart.
-let active = null;
-if (stream) {
-    try {
-        if (require('uci').cursor().get('meshsync', 'local', 'steering') === 'active')
-            active = { reports:{}, btm:{}, asked:{}, caps:{}, turn:{}, sweep:{}, sent:0, subscribed:{},
-                classes:null, classesMtime:null, lastBss:null, lastManaged:null };
-    } catch (e) {}
-}
-function msnow() { let t = clock(true); return t[0] * 1000 + int(t[1] / 1000000); }
-function loadClasses() {
-    let path = '/var/run/mesh-sync/neighbors.json', st = fs.stat(path);
-    if (!st) { active.classes = null; active.classesMtime = null; return; }
-    if (st.mtime === active.classesMtime) return;
-    active.classesMtime = st.mtime;
-    try {
-        let hint = json(fs.readfile(path));
-        if (type(hint?.classes) == 'array')
-            active.classes = filter(hint.classes, c => index([115, 118, 121, 124, 125], c) >= 0);
-    } catch (e) {}
-}
-// Operating classes swept in rotation, one per request. Peers known from the
-// controller's neighbour list narrow the sweep to the classes in use.
-// Critically weak 5 GHz stations also sweep 2.4 GHz for emergency fallback.
-function classes(freq, signal) {
-    if (freq < 3000) return [81];
-    let known = active.classes;
-    let list = length(known) ? slice(known) : [115, 118, 121, 124];
-    if (signal != null && signal <= -80) push(list, 81);
-    return list;
-}
-function opclass(freq) {
-    if (freq < 3000) return 81;
-    if (freq < 5250) return 115;
-    if (freq < 5350) return 118;
-    if (freq < 5730) return 121;
-    return 124;
-}
-function own(bss, managed) {
-    let now = msnow(), radios = [], stations = [], live = {};
-    for (let mac in keys(active.reports)) {
-        let seen = active.reports[mac];
-        for (let id, r in seen) {
-            let age = now - r.at;
-            if (age < 0 || age > 15000) delete seen[id];
-        }
-        if (!length(keys(seen))) delete active.reports[mac];
-    }
-    for (let b in bss) {
-        if (!managed[b.dev] || b.status !== 'ENABLED') continue;
-        push(radios, { bssid:b.bssid, encryption:managed[b.dev] });
-        for (let c in (b.clients || [])) {
-            live[c.mac] = true;
-            if (!c.authorized || length(stations) >= 64) continue;
-            let reports = [], seen = active.reports[c.mac] || {};
-            for (let id, r in seen) {
-                let age = now - r.at;
-                if (length(reports) < 16) push(reports, { bssid:id, age, rcpi:r.rcpi });
-            }
-            let t = active.btm[c.mac], reply = t && now - t.at > 0 && now - t.at <= 15000;
-            push(stations, { mac:c.mac, bssid:b.bssid, reports, capable:!!active.caps[c.mac]?.btm,
-                state:null, code:reply ? t.code : null, age:reply ? now - t.at : null,
-                token:reply ? t.token : null });
-        }
-    }
-    for (let mac in keys(active.caps)) if (!live[mac]) delete active.caps[mac];
-    for (let mac in keys(active.asked)) if (!live[mac] && now - active.asked[mac] > 60000) delete active.asked[mac];
-    for (let mac in keys(active.turn)) if (!live[mac]) delete active.turn[mac];
-    for (let mac in keys(active.sweep)) if (!live[mac]) delete active.sweep[mac];
-    for (let mac in keys(active.btm)) {
-        let t = active.btm[mac];
-        if (!live[mac] && (!t || now - t.at > 15000 || now - t.at < 0)) delete active.btm[mac];
-    }
-    return { available:true, steering:'active', radios, stations };
-}
-// Sweep all relevant operating classes for each weak, capable station once per
-// ten seconds, paced at most one request per second across the AP.
-function measure(bss, managed, conn) {
-    let now = msnow();
-    if (now - active.sent < 1000) return;
-    for (let b in bss) {
-        if (!managed[b.dev] || b.status !== 'ENABLED') continue;
-        for (let c in (b.clients || [])) {
-            let caps = active.caps[c.mac];
-            let pending = active.sweep[c.mac] || 0;
-            if (!c.authorized || c.signal_dbm == null || c.signal_dbm > -65 || !(caps?.modes & 0x30)) continue;
-            if (!pending && now - (active.asked[c.mac] || 0) < 10000) continue;
-            let list = classes(b.frequency_mhz, c.signal_dbm), i = (active.turn[c.mac] || 0) % length(list);
-            active.turn[c.mac] = i + 1;
-            if (!pending) {
-                active.asked[c.mac] = now;
-                active.sweep[c.mac] = length(list) > 1 ? length(list) - 1 : 0;
-            } else {
-                active.sweep[c.mac] = pending - 1;
-            }
-            active.sent = now;
-            try {
-                conn.call('hostapd.' + b.dev, 'rrm_beacon_req', { addr:c.mac, mode:(caps.modes & 0x20) ? 1 : 0,
-                    op_class:list[i], channel:0, duration:50, ssid:b.ssid });
-            } catch (e) {}
-            return;
-        }
-    }
-}
-function notified(req) {
-    let d = req.data, mac = lc(d?.address || '');
-    if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return;
-    if (req.type == 'beacon-report') {
-        let id = lc(d.bssid || '');
-        if (!match(id, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) || type(d.rcpi) != 'int' || d.rcpi < 1 || d.rcpi > 219)
-            return;
-        if (!active.reports[mac] && length(keys(active.reports)) >= 256) return;
-        active.reports[mac] ??= {};
-        active.reports[mac][id] = { rcpi:d.rcpi, at:msnow() };
-    } else if (req.type == 'bss-transition-response' && type(d['status-code']) == 'int') {
-        let tok = type(d['dialog-token']) == 'int' && d['dialog-token'] >= 0 && d['dialog-token'] <= 255 ?
-            d['dialog-token'] : null;
-        active.btm[mac] = { code:d['status-code'], at:msnow(), token:tok };
-    }
-}
-
-// usteer exposes client beacon reports and the last transition response
-// on the serving AP. Do not mix AP-side RSSI with client-side RCPI.
-function observations(bss, managed, get) {
-    let local = get('usteer', 'local_info') || {};
-    let remote = get('usteer', 'remote_info') || {};
-    let clients = get('usteer', 'connected_clients');
-    let byId = {}, radios = [], stations = [];
-    for (let name, n in local)
-        if (n.bssid && clients?.[name]) byId[lc(n.bssid)] = clients[name];
-    for (let b in bss) {
-        if (!managed[b.dev] || b.status !== 'ENABLED') continue;
-        push(radios, { bssid:b.bssid, encryption:managed[b.dev] });
-        let peers = byId[b.bssid] || {};
-        for (let mac, sta in peers) {
-            if (length(stations) >= 64) break;
-            let reports = [], tr = sta['bss-transition-response'];
-            for (let m in (sta.measurements || [])) {
-                let id = (local[m.node] || remote[m.node])?.bssid;
-                if (!id || type(m.rcpi) != 'int' || m.rcpi < 1 || m.rcpi > 219 ||
-                    type(m.age) != 'int' || m.age < 0 || m.age > 15000) continue;
-                push(reports, { bssid:lc(id), age:m.age, rcpi:m.rcpi });
-                if (length(reports) >= 16) break;
-            }
-            // Zero age is also usteer's default for no response.
-            let reply = tr?.age > 0 && tr.age <= 15000 && type(tr['status-code']) == 'int';
-            push(stations, { mac:lc(mac), bssid:b.bssid, reports,
-                capable:!!sta['bss-transition-management'],
-                state:sta['roam-state-machine']?.state ?? null,
-                code:reply ? tr['status-code'] : null, age:reply ? tr.age : null, token:null });
-        }
-    }
-    return { available:type(clients) == 'object', steering:'shadow', radios, stations };
-}
-
 // Linux bridge FDB entries are 16 bytes, with the ageing timer in
 // centiseconds. Keep only recent wired entries, never local or Wi-Fi MACs.
 function wired(get, links) {
@@ -237,7 +78,7 @@ function snapshot() {
     const now = clock(true);
     const data = { board: null, release: null, links: [], bss: [], warnings: [] };
     let bus, nl;
-    try { bus = active?.conn ?? require('ubus').connect(); } catch (e) {}
+    try { bus = require('ubus').connect(); } catch (e) {}
     try { nl = require('nl80211'); } catch (e) {}
     if (!nl) push(data.warnings, 'no-nl80211');
 
@@ -274,9 +115,6 @@ function snapshot() {
             let signal = sta.signal;
             // hostapd may report a signed dBm reading in a u32 attribute.
             if (type(signal) == 'int' && signal >= 0x80000000) signal -= 4294967296;
-            if (active)
-                active.caps[lc(mac)] = { btm:!!(sta.extended_capabilities?.[2] & 8),
-                    modes:type(sta.rrm?.[0]) == 'int' ? sta.rrm[0] : 0 };
             push(out, {
                 mac: lc(mac), authorized: sta.authorized == null ? null : !!sta.authorized,
                 signal_dbm: signal >= -127 && signal < 0 ? signal : null,
@@ -328,45 +166,14 @@ function snapshot() {
             duplex: up == '1' && (duplex == 'full' || duplex == 'half') ? duplex : null
         });
     }
-    // One-shot captures keep the v1 contract. Only named sync targets are eligible.
+    // One-shot captures keep the v1 contract.
     let version = 1;
-    if (stream) {
-        try {
-            let config = require('uci').cursor();
-            let targets = config.get('meshsync', 'local', 'target');
-            if (type(targets) == 'array' && length(targets)) {
-                let info = get('network.wireless', 'status') || {}, managed = {};
-                for (let radio, status in info) {
-                    if (!status.up || status.pending) continue;
-                    for (let net in (status.interfaces || []))
-                        if (net.ifname && index(targets, net.section) >= 0)
-                            managed[net.ifname] = config.get('wireless', net.section, 'encryption');
-                }
-                if (active) {
-                    loadClasses();
-                    data.roam = own(data.bss, managed);
-                    for (let dev in managed) {
-                        // Resubscribe after hostapd restarts; the object id changes.
-                        let obj = 'hostapd.' + dev;
-                        if (!active.subscribed[obj]) {
-                            try { active.sub.subscribe(obj); active.subscribed[obj] = true; } catch (e) {}
-                        }
-                    }
-                    active.lastBss = data.bss;
-                    active.lastManaged = managed;
-                    measure(data.bss, managed, bus);
-                } else
-                    data.roam = observations(data.bss, managed, get);
-                version = 2;
-            }
-        } catch (e) {}
-    }
     if (stream) {
         try {
             let bridge = wired(get, data.links);
             if (bridge) {
+                data.roam = null;
                 data.bridge = bridge;
-                if (version == 1) data.roam = null;
                 version = 3;
             }
         } catch (e) {}
@@ -382,7 +189,7 @@ function snapshot() {
             }
         } catch (e) {}
     }
-    if (!active) try { bus.disconnect(); } catch (e) {}
+    try { bus.disconnect(); } catch (e) {}
     const end = clock(true);
     const seq = now[0] * 1000 + now[1] / 1000000;
     const elapsed = end[0] * 1000 + end[1] / 1000000 - seq;
@@ -392,31 +199,6 @@ function snapshot() {
 
 if (stream) gc('start');
 const spaces = sprintf('%4096s', '');
-function emit(line) {
-    line += substr(spaces, 0, 4095 - length(line) % 4096);
-    if (fs.stdout.write(line + '\n') != length(line) + 1 || !fs.stdout.flush()) exit(1);
-}
-if (active) {
-    // Event loop: notifications and 1s paced beacon sweeps run between 5s snapshots.
-    let uloop = require('uloop');
-    uloop.init();
-    active.conn = require('ubus').connect();
-    active.sub = active.conn.subscriber(notified, function(id) { active.subscribed = {}; });
-    loadClasses();
-    signal('TERM', 'default');
-    let mTimer, timer;
-    mTimer = uloop.timer(1000, function() {
-        if (active.lastBss && active.lastManaged)
-            measure(active.lastBss, active.lastManaged, active.conn);
-        mTimer.set(1000);
-    });
-    timer = uloop.timer(1, function() {
-        emit(sprintf('%J', snapshot()));
-        timer.set(5000);
-    });
-    uloop.run();
-    exit(0);
-}
 while (true) {
     let line = sprintf('%J', snapshot());
     // Complete a buffered controller read even while the connection stays open.

@@ -206,12 +206,11 @@ print(sprintf('%J', n));
             leases = d / 'dhcp.leases'
             leases.write_text(f"1700000000 {cache['clients'][0]['mac']} 192.168.1.50 pixel-phone *\n")
             rpc_script = d / 'rpc'
-            (d / 'uci.uc').write_text(f"""return {{ cursor: () => ({{
-                foreach: function(file, kind, cb) {{
-                    if (kind == 'node') cb({{ '.name':'hall', host:'local', label:'Hall' }});
-                    if (kind == 'client') cb({{ mac:'{cache['clients'][0]['mac']}', steer:'0', prefer:'hall' }});
-                }}
-            }}) }};""")
+            (d / 'uci.uc').write_text("""return { cursor: () => ({
+                foreach: function(file, kind, cb) {
+                    if (kind == 'node') cb({ '.name':'hall', host:'local', label:'Hall' });
+                }
+            }) };""")
             rpc_script.write_text((UI / 'meshmon').read_text()
                                   .replace('/var/run/meshmon/', str(d) + '/')
                                   .replace('/tmp/dhcp.leases', str(leases))
@@ -221,5 +220,4 @@ print(sprintf('%J', n));
             args[2] = str(d / '*.uc')
             out = json.loads(subprocess.check_output(args))
             cli = out['nodes'][0]['clients'][0]
-            self.assertEqual((cli['name'], cli['ip'], cli['steer'], cli['prefer']),
-                             ('pixel-phone', '192.168.1.50', False, 'hall'))
+            self.assertEqual((cli['name'], cli['ip']), ('pixel-phone', '192.168.1.50'))

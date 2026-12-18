@@ -187,7 +187,6 @@ function ticks(pid) {
 function classify(cmd) {
     if (match(cmd, /\/usr\/bin\/mesh-agent /)) return 'mesh-agent';
     if (match(cmd, /\/usr\/bin\/mesh-controller /)) return 'mesh-controller';
-    if (match(cmd, /\/usr\/bin\/mesh-roam/)) return 'mesh-roam';
     if (match(cmd, /\/usr\/share\/mesh-sync\/main\.uc|\/usr\/bin\/mesh-sync/)) return 'mesh-sync';
     if (match(cmd, /dbclient .*(\/etc\/meshmon\.key|\/etc\/mesh-sync\/key)/)) return 'mesh-ssh';
     return null;

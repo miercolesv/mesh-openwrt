@@ -1,4 +1,4 @@
-"""The per-node LuCI backend: choosing sections, pairing, steering, surveys."""
+"""The per-node LuCI backend: choosing sections, pairing, surveys."""
 import json
 import os
 from pathlib import Path
@@ -59,8 +59,7 @@ class Node(unittest.TestCase):
         (d / 'wireless').write_text(WIRELESS)
         stub = lambda name, body: ((d / 'bin' / name).write_text('#!/bin/sh\n' + body), (d / 'bin' / name).chmod(0o700))
         stub('mesh-sync', f'echo "$@" >> {d}/calls\n'
-                          'case "$1" in pair) echo "One-time code: 0123456789abcdef0123456789abcdef"; sleep 30 ;;\n'
-                          ' steering) [ "$2" = active ] && { echo "802.11k/v are off on wifinet2." >&2; exit 1; }; echo "Shadow mode." ;; esac\n')
+                          'case "$1" in pair) echo "One-time code: 0123456789abcdef0123456789abcdef"; sleep 30 ;; esac\n')
         stub('mesh-radio', f'case "$1" in list) echo "phy1-ap0     phy1 5180 MHz width 80 centre 5210" ;;\n'
                            f' survey) echo "$@" >> {d}/calls ;; esac\n')
         stub('mesh-diag', 'echo \'{"sync":{"targets":[{"section":"wifinet3","problem":"radio-down"},'
@@ -137,12 +136,7 @@ class Node(unittest.TestCase):
         self.assertFalse(p['running'])
         self.assertIsNone(p['code'])
 
-    def test_steering_and_survey(self):
-        r = self.rpc('steering', mode='active')
-        self.assertEqual(r['error'], 'steering-refused')
-        self.assertIn('802.11k/v are off', r['message'])
-        self.assertEqual(self.rpc('steering', mode='shadow')['state'], 'shadow')
-        self.assertEqual(self.rpc('steering', mode='rm -rf')['error'], 'invalid-mode')
+    def test_survey(self):
         self.assertEqual(self.rpc('survey', dev='phy9-ap0')['error'], 'invalid-interface')
         self.assertEqual(self.rpc('survey', dev='phy1-ap0;id')['error'], 'invalid-interface')
         self.assertEqual(self.rpc('survey', dev='phy1-ap0')['state'], 'started')

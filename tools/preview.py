@@ -39,10 +39,7 @@ for first, event in zip(events[:4], events[4:]):
     if name == 'hall':
         clients[0].update(signal_dbm=-88, weak=True, name='Phone-Living', ip='192.168.1.42')
         nodes[-1].update(port='eth0', inferred=True, min_mbps=1000, uplink='slow', weak=1,
-                         steering='shadow',
                          links=[dict(dev='eth0', carrier=True, speed_mbps=100, duplex='full')])
-    else:
-        nodes[-1]['steering'] = 'active'
 nodes.sort(key=lambda n: list(labels).index(n['id']))
 # A synthetic streamed survey from mesh-radio on the first floor's 5 GHz radio.
 floor1 = next(n for n in nodes if n['id'] == 'floor1')
@@ -96,12 +93,10 @@ function E(tag, attrs, children) {
 let firstRun = false, nodeConf = {id:'hall', targets:['wifinet2','wifinet3']};
 const nodes = """ + json.dumps(nodes).replace('<', r'\u003c') + """;
 const meta = {ssid:'Home', encryption:'psk2+ccmp',revision:2,canary:'floor1',controller:'flint',
-    roam_profile:'normal', steering:'active',
     previous:{ssid:'Home',encryption:'psk2'},history:[
         {revision:1,action:'baseline',ssid:'Home',encryption:'psk2'},
         {revision:2,action:'publish',ssid:'Home',encryption:'psk2+ccmp'}]};
 for (const n of nodes) Object.assign(n,{enrolled:n.id!=='attic',host:n.id+'.lan',
-    live_steering:n.steering||null, roam_disabled:false,
     radio_cfg:(n.radios||[]).map((r,idx)=>({radio:'radio'+idx,band:r.frequency_mhz<3000?'2g':'5g',
         channel:String(r.channel),htmode:r.frequency_mhz<3000?'HE20':'HE80',
         width:r.frequency_mhz<3000?20:80,family:'HE',country:'PA',
@@ -119,7 +114,7 @@ const ui={showModal(title,items){modal.replaceChildren(...items)},hideModal(){mo
 let pending;
 const rpc={declare:({object,method})=>async(...args)=>{
     if(object==='meshnode'){
-        if(method==='status')return {node:{...nodeConf,controller:false,canary:null,steering:'shadow'},
+        if(method==='status')return {node:{...nodeConf,controller:false,canary:null},
             sync:{revision:2,pending:null,failed:null,enrolled:true},
             sections:[
                 {section:'wifinet2',device:'radio0',band:'2g',ssid:'Home',encryption:'psk2+ccmp',selected:true,problem:null,state:'serving'},
@@ -136,28 +131,16 @@ const rpc={declare:({object,method})=>async(...args)=>{
     }
     if(method==='setup'){firstRun=false;return {state:'initialized'};}
     if(method==='edit_node'){
-        const [id,label,parent,port,min_mbps,roam_disabled,canary]=args;
+        const [id,label,parent,port,min_mbps,canary]=args;
         const n=nodes.find(x=>x.id===id);
         if(n){if(label)n.label=label;if(parent)n.parent=parent;if(port!=null)n.port=port;
-            if(roam_disabled!=null)n.roam_disabled=!!roam_disabled;if(n.observed)n.observed.mismatch=false;}
+            if(n.observed)n.observed.mismatch=false;}
         if(canary)meta.canary=id;
         return {state:'saved',id};
     }
-    if(method==='client_rule'){
-        const [mac,name,steer,prefer]=args;
-        for(const n of nodes)for(const c of n.clients||[])if(c.mac===mac){c.name=name||c.name;c.steer=steer;c.prefer=prefer||null;}
-        return {state:'saved',mac};
-    }
-    if(method==='set_roam'){meta.roam_profile=args[0];return {state:'saved',profile:args[0]};}
     if(method==='reconnect')return {state:'restarted'};
     if(method==='summary'&&firstRun)return {error:'controller-only',setup:{id:'flint',targets:['default_radio0','default_radio1'],enrolled:false,ssid:'Home'}};
     if(method==='status')return {nodes};
-    if(method==='roaming')return {seen:90,revision:2,mode:'active',profile:meta.roam_profile,sources:['flint','floor1'],excluded:['hall'],
-        steers:[{mac:'02:00:00:00:01:0c',name:'Phone-Living',from:'flint',to:'floor1',state:'submitted',age:12}],
-        trial:{mac:'02:00:00:00:01:0d',from:'floor1',to:'flint',state:'target-authorized',age:90},
-        clients:[{mac:'02:00:00:00:01:0c',name:'Phone-Living',ip:'192.168.1.42',source:'flint',signal:-79,baseline:'IDLE',
-            thresh:-70,min_gain:6,fallback:false,to:'floor1',gain:9,reason:'would suggest'}],
-        history:[{at:50,mac:'02:00:00:00:01:0d',kind:'association changed',from:'floor1',to:'flint'}]};
     if(method==='summary')return {...meta,discovery,nodes:nodes.map(n=>({...n,...n.sync,
         missing:(n.sync?.missing||[]).map(m=>m.section+': '+m.why)}))};
     if(method==='submit'){

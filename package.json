@@ -1,0 +1,27 @@
+{
+  "name": "mesh-openwrt",
+  "version": "1.0.0",
+  "description": "One controller for every OpenWrt access point in the house. The main router (e.g. a GL.iNet Flint 2) manages the dumb wired APs (e.g. Cudy M3000 / WR3000H AX3000) — syncing Wi-Fi/802.11r/k/v settings, monitoring topology and clients, and editing per-AP radios centrally while leaving client steering to `usteer`. It runs on vanilla OpenWrt 25.12: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/miercolesv/mesh-openwrt.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/miercolesv/mesh-openwrt/issues"
+  },
+  "homepage": "https://github.com/miercolesv/mesh-openwrt#readme",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12"
+  }
+}

@@ -234,31 +234,6 @@ function kbps(raw, release) {
     return type(release) == 'string' && match(release, /^25\.12\./) ? int(raw / 100) : raw;
 }
 
-function roaming(e, result) {
-    if (!e.data.roam) return null;
-    let desired;
-    try { desired = json(fs.readfile('/etc/mesh-sync/desired.json')); } catch (err) { return null; }
-    if (!desired?.revision) return null;
-    let r = e.data.roam, byId = {}, stations = {}, radios = [];
-    for (let b in r.radios) byId[b.bssid] = b.encryption;
-    for (let s in r.stations) stations[s.bssid + '/' + s.mac] = s;
-    let count = 0;
-    for (let i = 0; i < length(e.data.bss); i++) {
-        let b = e.data.bss[i];
-        if (b.status !== 'ENABLED' || b.ssid !== desired.profile.ssid ||
-            byId[b.bssid] !== desired.profile.encryption || b.clients == null) continue;
-        let clients = [];
-        for (let c in b.clients) {
-            if (!c.authorized || count >= 64) continue;
-            let obs = stations[b.bssid + '/' + c.mac];
-            push(clients, { mac:c.mac, signal:c.signal_dbm, tx:c.tx_bytes, rx:c.rx_bytes, obs });
-            count++;
-        }
-        push(radios, { bssid:b.bssid, freq:b.frequency_mhz, busy:result.radios[i].busy_pct, clients });
-    }
-    return { revision:desired.revision, available:r.available, steering:r.steering ?? null, seq:e.seq, radios };
-}
-
 function publish(e, result) {
     if (lastBoot != e.boot_id) history = [];
     lastBoot = e.boot_id;
@@ -294,7 +269,7 @@ function publish(e, result) {
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, steering:e.data.roam?.steering ?? null, bridge:e.data.bridge, rf:e.data.rf ?? null, clients, history, radios, weak, roam:roaming(e, result),
+        release:e.data.release, bridge:e.data.bridge, rf:e.data.rf ?? null, clients, history, radios, weak,
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');

@@ -205,7 +205,7 @@ fi
 # Install simulated Wi-Fi stack + mesh dependencies + our 0.8.0-r1 packages
 apk update >/dev/null 2>&1
 apk add kmod-mac80211-hwsim wireless-regdb wpad-mbedtls iw \
-    ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci ucode-mod-uloop ucode-mod-socket ucode-mod-digest >/dev/null
+    ucode-mod-ubus ucode-mod-nl80211 ucode-mod-uci ucode-mod-socket ucode-mod-digest >/dev/null
 if [ "$is_ctrl" = 1 ]; then
     apk add --allow-untrusted \
         "/tmp/mesh-agent-$ver.apk" "/tmp/mesh-sync-$ver.apk" "/tmp/luci-app-mesh-ap-$ver.apk" \
@@ -469,9 +469,9 @@ done
 [ "$st_ok" = 1 ] || { vm flint "ubus call meshmon status"; fail "telemetry or FDB inference check failed"; }
 ok "all 3 VMs reporting live telemetry; FDB inferred flint:eth2->hall:eth2 (mismatch flagged) and flint:eth3->floor1:eth2 (1000 Mbps ok)"
 
-step "Phase 3 admin RPCs: Apply learned wiring, edit_node, set_roam, canary promotion on remove"
-vm flint "ubus call meshsync edit_node '{\"id\":\"hall\",\"parent\":\"flint\",\"port\":\"eth2\",\"min_mbps\":\"2500\",\"roam_disabled\":false}'" | grep -q 'saved' || fail "edit_node hall"
-vm flint "ubus call meshsync set_roam '{\"profile\":\"sensitive\"}'" | grep -q 'sensitive' || fail "set_roam"
+step "Phase 3 admin RPCs: Apply learned wiring, edit_node, reconnect"
+vm flint "ubus call meshsync edit_node '{\"id\":\"hall\",\"parent\":\"flint\",\"port\":\"eth2\",\"min_mbps\":\"2500\"}'" | grep -q 'saved' || fail "edit_node hall"
+vm flint "ubus call meshsync reconnect" | grep -q 'restarted' || fail "meshsync reconnect failed"
 sleep 3
 vm flint "ubus call meshmon status" | python3 -c '
 import sys, json
@@ -484,58 +484,13 @@ ok "edit_node applied learned wiring (mismatch cleared) and triggered slow-uplin
 # Reset hall min_mbps back to 1000 so it is healthy
 vm flint "ubus call meshsync edit_node '{\"id\":\"hall\",\"min_mbps\":\"1000\"}'" | grep -q 'saved' || fail "reset min_mbps"
 
-step "switch all 3 routers to active steering, reconnect via RPC, and verify 802.11k neighbor distribution"
-for n in flint hall floor1; do
-    vm "$n" "ubus call meshnode steering '{\"mode\":\"active\"}'" | grep -q '"active"' || fail "$n active steering failed"
-done
-vm flint "ubus call meshsync reconnect" | grep -q 'restarted' || fail "meshsync reconnect failed"
-
-act_ok=0
-for _ in $(seq 1 25); do
-    st=$(vm flint "ubus call meshmon status")
-    rmg=$(vm flint "ubus call meshmon roaming")
-    if python3 -c '
-import sys, json
-st = json.loads(sys.argv[1])["nodes"]
-rmg = json.loads(sys.argv[2])
-assert all(n.get("steering") == "active" for n in st), [n.get("steering") for n in st]
-assert rmg.get("mode") == "active" and rmg.get("profile") == "sensitive", rmg
-assert set(rmg.get("sources", [])) == {"flint", "hall", "floor1"}, rmg
-assert rmg.get("excluded") == [], rmg
-' "$st" "$rmg" 2>/dev/null; then
-        act_ok=1; break
-    fi
-    sleep 2
-done
-[ "$act_ok" = 1 ] || { vm flint "ubus call meshmon roaming"; fail "active steering status mismatch"; }
-ok "all 3 routers reporting active steering; controller mode=active, profile=sensitive, 0 excluded"
-
-# Trigger neighbor-list sync and verify real 802.11k rrm_nr_set + neighbors.json classes
-vm flint "mesh-sync reconcile >/dev/null 2>&1 || true"
-for n in flint hall floor1; do
-    ok_nr=0
-    for _ in $(seq 1 20); do
-        hint=$(vm "$n" "cat /var/run/mesh-sync/neighbors.json 2>/dev/null || true")
-        if echo "$hint" | grep -q '115' && echo "$hint" | grep -q '124'; then
-            ok_nr=1; break
-        fi
-        sleep 2
-    done
-    if [ "$ok_nr" != 1 ]; then
-        fail "$n missing 802.11k operating-class hints (115 & 124) in neighbors.json: $hint"
-    fi
-done
-ok "802.11k neighbor lists distributed across all 3 APs (classes 115 & 124 in neighbors.json)"
-
-step "real mac80211_hwsim wpa_supplicant client: DHCP directory, client_rule, 802.11k beacon report & 802.11v BTM"
+step "real mac80211_hwsim wpa_supplicant client: DHCP directory in meshmon status"
 ap5_if() {
     vm "$1" "ubus call network.wireless status | jsonfilter -e '@.radio1.interfaces[0].ifname'"
 }
 flint_if5=$(ap5_if flint)
-hall_if5=$(ap5_if hall)
-floor1_if5=$(ap5_if floor1)
-if [ -z "$flint_if5" ] || [ -z "$hall_if5" ] || [ -z "$floor1_if5" ]; then
-    fail "missing 5G interface names"
+if [ -z "$flint_if5" ]; then
+    fail "missing 5G interface name on flint"
 fi
 
 vm flint sh -s "$flint_if5" <<'EOF'
@@ -570,7 +525,6 @@ assert c.get('assoc') and c.get('authorized')
 done
 vm flint "udhcpc -i sta0 -x hostname:test-phone -s /bin/true -q -n -t 5 >/dev/null 2>&1 || true"
 sleep 6
-# First verify DHCP hostname resolution from /tmp/dhcp.leases before overriding via client_rule
 vm flint "ubus call meshmon status" | python3 -c "
 import sys, json
 by = {n['id']: n for n in json.load(sys.stdin)['nodes']}
@@ -579,58 +533,7 @@ c = next((x for x in clis if x['mac'] == '$sta_mac'), None)
 assert c is not None, clis
 assert c.get('name') == 'test-phone' and (c.get('ip') or '').startswith('192.168.50.'), c
 " || { vm flint "cat /tmp/dhcp.leases 2>/dev/null || true; logread | grep -i dhcp | tail -n 10"; fail "DHCP lease hostname/IP not resolved in meshmon status"; }
-# Now verify custom client_rule override + steering exclusion
-vm flint "ubus call meshsync client_rule '{\"mac\":\"$sta_mac\",\"name\":\"Lab-Phone\",\"steer\":false,\"prefer\":\"hall\"}'" | grep -q 'saved' || fail "client_rule failed"
-sleep 4
-vm flint "ubus call meshmon status" | python3 -c "
-import sys, json
-by = {n['id']: n for n in json.load(sys.stdin)['nodes']}
-clis = by['flint']['clients']
-c = next((x for x in clis if x['mac'] == '$sta_mac'), None)
-assert c is not None, clis
-assert c.get('name') == 'Lab-Phone', c
-assert c.get('steer') is False and c.get('prefer') == 'hall', c
-" || fail "client directory / client_rule not reflected in meshmon status"
-vm flint "ubus call meshmon roaming" | python3 -c "
-import sys, json
-rmg = json.load(sys.stdin)
-c = next((x for x in rmg['clients'] if x['mac'] == '$sta_mac'), None)
-assert c is not None, rmg
-assert c['reason'] == 'steering disabled', c
-" || fail "mesh-roam did not enforce client steering exclusion"
-ok "real hwsim station ($sta_mac) associated, resolved as Lab-Phone, and client_rule enforced by mesh-roam"
-
-# Clear exclusion and test real 802.11v multi-candidate BTM transmission from flint -> hall + floor1
-vm flint "ubus call meshsync client_rule '{\"mac\":\"$sta_mac\",\"name\":\"Lab-Phone\",\"steer\":true,\"prefer\":\"\"}'" | grep -q 'saved' || fail "clear client_rule"
-flint_bssid=$(vm flint "ubus call hostapd.$flint_if5 get_status | jsonfilter -e '@.bssid'")
-hall_bssid=$(vm hall "ubus call hostapd.$hall_if5 get_status | jsonfilter -e '@.bssid'")
-floor1_bssid=$(vm floor1 "ubus call hostapd.$floor1_if5 get_status | jsonfilter -e '@.bssid'")
-now_s=$(vm flint "awk '{print int(\$1)}' /proc/uptime")
-vm flint "cat > /var/run/mesh-sync/steer.tmp <<'SQ'
-{\"at\":$now_s,\"revision\":2,\"mac\":\"$sta_mac\",\"src\":\"$flint_bssid\",\"dst\":\"$hall_bssid\",\"from\":\"flint\",\"to\":\"hall\",\"candidates\":[{\"dst\":\"$hall_bssid\",\"to\":\"hall\"},{\"dst\":\"$floor1_bssid\",\"to\":\"floor1\"}]}
-SQ
-mv /var/run/mesh-sync/steer.tmp /var/run/mesh-sync/steer"
-btm_ok=0
-for _ in $(seq 1 15); do
-    stlog=$(vm flint "cat /var/run/mesh-sync/steer-log 2>/dev/null || true")
-    if echo "$stlog" | python3 -c "
-import sys, json
-items = json.load(sys.stdin).get('items', [])
-hit = [x for x in items if x.get('mac') == '$sta_mac' and x.get('state') == 'submitted' and isinstance(x.get('token'), int)]
-assert hit, items
-" 2>/dev/null; then
-        btm_ok=1; break
-    fi
-    sleep 1
-done
-[ "$btm_ok" = 1 ] || { vm flint "cat /var/run/mesh-sync/steer-log 2>/dev/null || true"; fail "real multi-candidate BTM not submitted by sync-loop"; }
-# Verify submitted request appears in LuCI meshmon roaming endpoint with device name
-vm flint "ubus call meshmon roaming" | python3 -c "
-import sys, json
-steers = json.load(sys.stdin).get('steers', [])
-assert any(x['mac'] == '$sta_mac' and x['state'] == 'submitted' and x.get('name') == 'Lab-Phone' for x in steers), steers
-" || fail "submitted BTM request missing from meshmon roaming"
-ok "real multi-candidate 802.11v BTM request (hall + floor1) processed by sync-loop and submitted to hostapd"
+ok "real hwsim station ($sta_mac) associated and resolved as test-phone in meshmon status"
 
 step "real mesh-radio channel survey streamed as v4 snapshot"
 vm flint "ubus call meshnode survey '{\"dev\":\"$flint_if5\"}'" | grep -q 'started' || fail "meshnode survey start"

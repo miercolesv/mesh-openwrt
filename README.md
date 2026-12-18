@@ -1,6 +1,6 @@
 # mesh-openwrt
 
-One controller for every OpenWrt access point in the house. The main router (e.g. a GL.iNet Flint 2) manages the dumb wired APs (e.g. Cudy M3000 / WR3000H AX3000) and coordinates roaming between them. It runs on vanilla OpenWrt 25.12: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts.
+One controller for every OpenWrt access point in the house. The main router (e.g. a GL.iNet Flint 2) manages the dumb wired APs (e.g. Cudy M3000 / WR3000H AX3000) — syncing Wi-Fi/802.11r/k/v settings, monitoring topology and clients, and editing per-AP radios centrally while leaving client steering to `usteer`. It runs on vanilla OpenWrt 25.12: no cloud, no reflashing and no extra daemons on the APs beyond a few ucode scripts.
 
 **→ [Install and use guide](docs/GUIDE.md)**: from installation to everyday use, roaming, channel surveys, troubleshooting and removal.
 
@@ -10,10 +10,9 @@ One controller for every OpenWrt access point in the house. The main router (e.g
 
 | Area | What you get |
 | --- | --- |
-| Manage APs | One shared SSID, security and 802.11r/k/v profile for every AP. Preview, then roll out to a first AP before the rest. Each AP restores its old settings by itself if a change isn't confirmed within 90 s. Edit AP names, wiring, expected speeds, maintenance and First AP role directly in LuCI, with automatic First AP promotion on removal. |
+| Manage APs | One shared SSID, security and 802.11r/k/v profile for every AP. Preview, then roll out to a first AP before the rest. Each AP restores its old settings by itself if a change isn't confirmed within 90 s. Edit AP names, wiring, expected speeds and First AP role directly in LuCI, with automatic First AP promotion on removal. |
 | Set up and add APs | All in LuCI: choose each node's networks, make the router the controller, discover and pair APs with a one-time code. Each AP gets two restricted keys and no shell access. |
-| Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges (with one-click apply), DHCP device names & IPs, per-AP steering mode visibility, clients and airtime. Alerts for slow links, weak clients and APs that aren't serving. |
-| Roam | Shadow mode (default) records what the policy would do while usteer stays in charge. Opt-in active mode makes the controller the only steering authority: APs measure clients with beacon reports, and the controller uses Deco/ASUS-inspired steering (exact BTM dialog correlation, sticky-client freeze, adaptive per-client thresholds, uplink & hop-aware multi-candidate BTM, selectable sensitivity profiles, per-client exclusions/preferred APs, and gentle 5 GHz → 2.4 GHz emergency fallback). |
+| Monitor | Live topology, negotiated link speeds, wired paths learned from the bridges (with one-click apply), DHCP device names & IPs, clients and airtime. Alerts for slow links, weak clients and APs that aren't serving. |
 | Channels | Change any AP's channel, bandwidth (20/40/80/160 MHz), TX power, and country centrally from the controller's **Radio advice** tab (or `mesh-sync radio-set`), with live regulatory/block validation and automatic rollback if `hostapd` fails. `mesh-radio survey` measures a radio and ranks alternatives without changing channels automatically. |
 | Diagnose | `mesh-diag` shows radio, hostapd, sync, service and resource state, and is safe to share. |
 
@@ -72,27 +71,24 @@ apk only installs a higher version. Every published release has a new `-rN`, and
 | [GUIDE.md](docs/GUIDE.md) | Install and use, start to finish |
 | [UPGRADE.md](docs/UPGRADE.md) | Upgrading to 0.9.0, what changed, rolling back |
 | [INSTALL.md](docs/INSTALL.md) | Detailed install, adding the attic AP, bootstrapping a new house |
-| [STEERING.md](docs/STEERING.md) | Fast-roaming profile and active steering |
 | [RADIO.md](docs/RADIO.md) | Channel surveys and advice |
-| [TOOLS.md](docs/TOOLS.md) | `mesh-diag`, walk-test reports, trace sanitizer, host build |
+| [TOOLS.md](docs/TOOLS.md) | `mesh-diag`, trace sanitizer, host build |
 | [SYNC.md](docs/SYNC.md) · [LUCI.md](docs/LUCI.md) · [DISCOVERY.md](docs/DISCOVERY.md) | Profile sync, LuCI management, pairing |
-| [LIVE.md](docs/LIVE.md) · [ROAMING.md](docs/ROAMING.md) · [TRIAL.md](docs/TRIAL.md) | Monitoring, shadow policy, one-client trial |
+| [LIVE.md](docs/LIVE.md) | Monitoring and topology |
 | [SNAPSHOT.md](docs/SNAPSHOT.md) | Agent stream format v1–v4 |
-| [HANDOUT.md](docs/HANDOUT.md) | Deployment status, AP layout, walk-test worksheet |
+| [HANDOUT.md](docs/HANDOUT.md) | Deployment status and AP layout |
 
 ## Packages
 
 | Package | Installed on | Contents |
 | --- | --- | --- |
-| mesh-agent | Every node | [mesh-agent](packages/mesh-agent/files/mesh-agent) telemetry stream (and beacon-report measurement in active mode), [mesh-diag](packages/mesh-agent/files/mesh-diag), [mesh-radio](packages/mesh-agent/files/mesh-radio) |
-| mesh-sync | Every node | [Profile controller and AP receiver](packages/mesh-sync/files/main.uc): preview, publish, verify, roll back, pairing, steering requests, neighbour lists |
-| mesh-controller | Router | [Stream validator and cache](packages/mesh-controller/files/mesh-controller), [roaming policy](packages/mesh-controller/files/mesh-roam) |
-| luci-app-mesh | Router | [Topology, clients, roaming and radio views](packages/luci-app-mesh/files/mesh.js), [management page](packages/luci-app-mesh/files/manage.js), rpcd backends |
-| luci-app-mesh-ap | Every node | [Mesh node page](packages/luci-app-mesh-ap/files/node.js): node ID and networks, pairing, steering mode, survey, diagnostics; [rpcd backend](packages/luci-app-mesh-ap/files/meshnode) |
+| mesh-agent | Every node | [mesh-agent](packages/mesh-agent/files/mesh-agent) telemetry stream, [mesh-diag](packages/mesh-agent/files/mesh-diag), [mesh-radio](packages/mesh-agent/files/mesh-radio) |
+| mesh-sync | Every node | [Profile controller and AP receiver](packages/mesh-sync/files/main.uc): preview, publish, verify, roll back, pairing, radio control |
+| mesh-controller | Router | [Stream validator and cache](packages/mesh-controller/files/mesh-controller) |
+| luci-app-mesh | Router | [Topology, clients and radio views](packages/luci-app-mesh/files/mesh.js), [management page](packages/luci-app-mesh/files/manage.js), rpcd backends |
+| luci-app-mesh-ap | Every node | [Mesh node page](packages/luci-app-mesh-ap/files/node.js): node ID and networks, pairing, survey, diagnostics; [rpcd backend](packages/luci-app-mesh-ap/files/meshnode) |
 
-Dependencies come from the standard OpenWrt feeds: ucode with the fs, ubus, uci, nl80211, uloop, socket and digest modules, plus dropbear, LuCI and rpcd-mod-ucode.
-
-![Roaming in active mode, sample data](docs/img/roaming.png)
+Dependencies come from the standard OpenWrt feeds: ucode with the fs, ubus, uci, nl80211, socket and digest modules, plus dropbear, LuCI and rpcd-mod-ucode.
 
 ## Try it without hardware
 
@@ -136,4 +132,4 @@ KEEP=1 sh tests/mesh-vm.sh       # leaves all 3 routers running (LuCI on http://
 
 ## Status
 
-Verified by 97 automated unit/integration tests, offline Chromium Playwright checks (1280 px and 375 px), and the 3-router real OpenWrt 25.12.6 QEMU/KVM suite ([mesh-vm.sh](tests/mesh-vm.sh)) covering pairing, SSID + 802.11r/k/v sync, bridge FDB inference, LuCI admin RPCs, active steering, 802.11k neighbor distribution, real `wpa_supplicant` client DHCP/rules/multi-candidate BTM, `mesh-radio` surveys, and `mesh-diag` (~14 MiB PSS on controller, ~4.2 MiB PSS on APs). Hardware walk tests on the Flint 2 and 3× Cudy AX3000 APs are the next step to tune sensitivity profiles and measure real client roam gaps.
+Verified by automated unit/integration tests, offline Chromium Playwright checks (1280 px and 375 px), and the 3-router real OpenWrt 25.12.6 QEMU/KVM suite ([mesh-vm.sh](tests/mesh-vm.sh)) covering pairing, SSID + 802.11r/k/v sync, bridge FDB inference, LuCI admin RPCs, real `wpa_supplicant` client DHCP resolution, centralized radio control, `mesh-radio` surveys, and `mesh-diag`.

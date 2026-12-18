@@ -4,8 +4,7 @@
         "read": {
             "ubus": {
                 "meshmon": [
-                    "status",
-                    "roaming"
+                    "status"
                 ]
             }
         }
@@ -26,8 +25,6 @@
                     "result",
                     "setup",
                     "edit_node",
-                    "client_rule",
-                    "set_roam",
                     "reconnect"
                 ]
             }

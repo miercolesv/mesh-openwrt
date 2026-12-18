@@ -7,7 +7,6 @@
 const callStatus = rpc.declare({ object: 'meshnode', method: 'status', reject: true });
 const callConfigure = rpc.declare({ object: 'meshnode', method: 'configure', params: [ 'id', 'targets' ], reject: true });
 const callPair = rpc.declare({ object: 'meshnode', method: 'pair', params: [ 'action' ], reject: true });
-const callSteering = rpc.declare({ object: 'meshnode', method: 'steering', params: [ 'mode' ], reject: true });
 const callSurvey = rpc.declare({ object: 'meshnode', method: 'survey', params: [ 'dev' ], reject: true });
 const callDiag = rpc.declare({ object: 'meshnode', method: 'diag', reject: true });
 const callLeave = rpc.declare({ object: 'meshnode', method: 'leave', reject: true });
@@ -157,27 +156,13 @@ return view.extend({
 				if (s.enrolled || s.paired)
 					items.push(' ', E('button', { 'class': 'btn cbi-button cbi-button-negative',
 						'click': () => this.confirm(_('Leave the mesh'),
-							_('Remove the controller\'s keys and this node\'s enrollment? Wi-Fi keeps its current settings and steering returns to usteer. Remove the node on the router\'s Mesh Wi-Fi page too.'),
+							_('Remove the controller\'s keys and this node\'s enrollment? Wi-Fi keeps its current settings. Remove the node on the router\'s Mesh Wi-Fi page too.'),
 							_('Leave'), () => this.run(callLeave,
 								r => ui.addNotification(null, E('p', {}, _('Left the mesh. Removed %d keys.').format(r.keys_removed)), 'info'))) },
 						_('Leave mesh')));
 			}
 			this.pairBox.replaceChildren(...items);
 		}
-
-		const next = n.steering == 'active' ? 'shadow' : 'active';
-		this.steerBox.replaceChildren(
-			E('p', {}, _('Mode') + ': ' + (n.steering == 'active' ? _('Active') : _('Shadow')) + ' · usteer ' +
-				(data.services.usteer?.running ? _('running') : _('stopped'))),
-			E('button', { 'class': 'btn cbi-button ' + (next == 'active' ? 'cbi-button-action' : 'cbi-button-neutral'),
-				'click': () => this.confirm(next == 'active' ? _('Active steering') : _('Shadow mode'),
-					next == 'active'
-						? _('Stop usteer on this node and let the controller steer clients here? Enable it on every node that takes part, then restart monitoring on the router.')
-						: _('Hand steering back to usteer on this node?'),
-					next == 'active' ? _('Switch') : _('Return'),
-					() => this.run(() => callSteering(next),
-						r => ui.addNotification(null, E('p', {}, r.message || _('Done.')), 'info'))) },
-				next == 'active' ? _('Switch to active steering') : _('Return to shadow mode')));
 
 		const surveyItems = [];
 		if (data.survey_error)
@@ -200,7 +185,6 @@ return view.extend({
 	render(data) {
 		this.data = data;
 		this.summary = E('div', { 'class': 'cbi-map-descr' });
-		this.steerBox = E('div');
 		this.surveyBox = E('div');
 		this.pairBox = data.node.controller ? null : E('div');
 		const out = E('pre', { 'style': 'white-space:pre-wrap' });
@@ -215,12 +199,6 @@ return view.extend({
 					_('On the router open Network → Mesh Wi-Fi and select Start discovery, then start pairing here. Enter the code on the router within three minutes.')),
 				this.pairBox
 			]) : '',
-			E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, _('Roaming steering')),
-				E('div', { 'class': 'cbi-section-descr' },
-					_('Shadow: usteer steers and the controller only records what it would do. Active: the controller is the only steering authority; usteer is stopped on this node and restored when you switch back. Turn fast roaming on in Mesh Wi-Fi first.')),
-				this.steerBox
-			]),
 			E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, _('Channel survey')),
 				E('div', { 'class': 'cbi-section-descr' },
