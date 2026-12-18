@@ -8,6 +8,10 @@ const summary = rpc.declare({ object:'meshsync', method:'summary', reject:true }
 const submit = rpc.declare({ object:'meshsync', method:'submit', params:['action','payload'], reject:true });
 const result = rpc.declare({ object:'meshsync', method:'result', params:['id'], reject:true });
 const setup = rpc.declare({ object:'meshsync', method:'setup', reject:true });
+const editNode = rpc.declare({ object:'meshsync', method:'edit_node',
+    params:['id','label','parent','port','min_mbps','roam_disabled','canary'], reject:true });
+const setRoamProfile = rpc.declare({ object:'meshsync', method:'set_roam', params:['profile'], reject:true });
+const reconnectStreams = rpc.declare({ object:'meshsync', method:'reconnect', reject:true });
 
 function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -69,23 +73,69 @@ return view.extend({
         function notify(text, error) {
             message.replaceChildren(el('p', error ? 'alert-message error' : 'alert-message notice', text));
         }
+        function editAP(n, data) {
+            const box = el('div');
+            const lbl = field(box, 'edit-label', 'Display name', n.label || n.id);
+            let par, prt, spd, can;
+            if (n.id !== data.controller) {
+                const others = data.nodes.filter(x => x.id !== n.id).map(x => [x.id, x.label]);
+                par = field(box, 'edit-parent', 'Wired parent', n.parent || data.controller, others);
+                prt = field(box, 'edit-port', 'AP uplink port', n.port || '');
+                prt.placeholder = 'e.g. wan, eth0';
+                spd = field(box, 'edit-speed', 'Expected uplink (Mbps)', n.min_mbps ? String(n.min_mbps) : '');
+                spd.placeholder = '1000 (default) or 2500';
+            }
+            const mWrap = el('div', 'cbi-value'), maint = el('input');
+            maint.type = 'checkbox';
+            maint.id = 'mesh-edit-maint';
+            maint.checked = !!n.roam_disabled;
+            mWrap.append(el('label', 'cbi-value-title', 'Roaming maintenance'), el('div', 'cbi-value-field'));
+            mWrap.lastElementChild.append(maint, ' Exclude this AP from roaming steering');
+            box.append(mWrap);
+            if (n.id !== data.controller && n.enrolled && n.id !== data.canary) {
+                const cWrap = el('div', 'cbi-value');
+                can = el('input');
+                can.type = 'checkbox';
+                can.id = 'mesh-edit-canary';
+                cWrap.append(el('label', 'cbi-value-title', 'First AP (canary)'), el('div', 'cbi-value-field'));
+                cWrap.lastElementChild.append(can, ' Apply Wi-Fi changes to this AP first');
+                box.append(cWrap);
+            }
+            const actions = el('div', 'right');
+            actions.append(button('Cancel', 'neutral', () => ui.hideModal()), ' ',
+                button('Save', 'apply', async () => {
+                    try {
+                        const r = await editNode(n.id, lbl.value, par ? par.value : null, prt ? prt.value : null,
+                            spd ? spd.value : null, maint.checked, can ? can.checked : null);
+                        if (r?.error) throw Error(r.error);
+                        ui.hideModal();
+                        notify('Updated ' + n.id + '.');
+                        await refresh(true);
+                    } catch (e) { notify('Save failed — ' + e.message, true); }
+                }));
+            ui.showModal('Edit ' + n.label, [box, actions]);
+        }
         function report(data) {
-            const t = grid(['Access point', 'Role', 'Revision', 'Last result', 'Age', ''],
+            const t = grid(['Access point', 'Role', 'Steering', 'Revision', 'Last result', 'Age', ''],
                 data.nodes.map(n => [n.label, n.id === data.controller ? 'Controller' :
                     n.id === data.canary ? 'First AP' : n.enrolled ? 'Managed' : 'Monitoring only',
+                    [n.live_steering || null, n.roam_disabled ? 'paused' : null].filter(Boolean).join(' · ') || null,
                     n.revision, n.missing?.length ? n.state + ' · ' + n.missing.join(', ') : n.state,
                     n.age == null ? null : n.age + 's', null]));
-            // A Remove button for every AP; the controller itself stays.
+            // Edit button for every node; Remove button for every AP (controller stays).
             data.nodes.forEach((n, i) => {
-                if (n.id === data.controller) return;
                 const cell = t.tBodies[0].rows[i].lastElementChild;
                 cell.textContent = '';
+                const editBtn = button('Edit', 'neutral', () => editAP(n, data));
+                editBtn.disabled = busy;
+                cell.append(editBtn);
+                if (n.id === data.controller) return;
                 const b = button('Remove', 'negative', () => confirm('Remove ' + n.label,
                     'Stop managing and monitoring ' + n.label + '? Its Wi-Fi keeps the current settings. ' +
                     'Afterwards select Leave mesh on its Mesh node page to remove the controller\'s keys there.',
                     el('p', '', n.id + ' · ' + (n.host || '')), 'remove', { id:n.id }));
                 b.disabled = busy;
-                cell.append(b);
+                cell.append(' ', b);
             });
             status.replaceChildren(t);
         }
@@ -128,7 +178,8 @@ return view.extend({
                         review(action, data, r);
                     } else if (r.state === 'removed') {
                         await refresh(true);
-                        notify('Removed ' + r.id + '. Select Leave mesh on its Mesh node page to finish.');
+                        notify('Removed ' + r.id + (r.canary ? ' (First AP is now ' + r.canary + ')' : '') +
+                            '. Select Leave mesh on its Mesh node page to finish.');
                     } else if (['verified','incomplete'].includes(r.state)) {
                         await refresh(true);
                         notify(r.state === 'verified' ? 'All participating APs verified.' :
@@ -253,6 +304,26 @@ return view.extend({
             const live = section(content, 'Synchronization');
             status = el('div');
             live.append(status);
+            const syncBar = el('div', 'cbi-page-actions');
+            const profSel = field(live, 'roam-profile', 'Roaming sensitivity', model.roam_profile || 'normal', [
+                ['sensitive', 'Sensitive (2 samples, -68 dBm, 5 dB)'],
+                ['normal', 'Normal (3 samples, -70 dBm, 6 dB)'],
+                ['lazy', 'Lazy (5 samples, -74 dBm, 8 dB)']]);
+            syncBar.append(button('Save sensitivity', 'action', async () => {
+                try {
+                    const r = await setRoamProfile(profSel.value);
+                    if (r?.error) throw Error(r.error);
+                    notify('Roaming sensitivity set to ' + profSel.value + '.');
+                } catch (e) { notify('Could not save sensitivity — ' + e.message, true); }
+            }), ' ', button('Reconnect monitoring', 'neutral', async () => {
+                try {
+                    const r = await reconnectStreams();
+                    if (r?.error) throw Error(r.error);
+                    notify('Monitoring streams restarted.');
+                    await refresh(false);
+                } catch (e) { notify('Reconnect failed — ' + e.message, true); }
+            }));
+            live.append(syncBar);
             const history = section(content, 'Revision history', 'Last 20 desired revisions. The immediately preceding profile can be restored.');
             history.append(grid(['Revision', 'Action', 'SSID', 'Encryption', 'Fast roaming', 'Time'],
                 model.history.slice().reverse().map(h => [h.revision, h.action, h.ssid, h.encryption,

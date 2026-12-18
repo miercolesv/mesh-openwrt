@@ -19,7 +19,7 @@ You need:
 - LuCI on every node for the setup pages (standard on OpenWrt images). An AP without LuCI can be set up from the command line instead; `install-node.sh --no-luci` skips the page there.
 - A wired computer for administration, so a Wi-Fi reload cannot cut you off.
 - A Linux or macOS computer with OpenSSH (`ssh`, `scp`) and root key or password login to each router. Python 3 only for the optional walk-test tools.
-- The mesh-0.7.0.zip bundle: four APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
+- The mesh-0.8.0.zip bundle: five APKs, SHA256SUMS, `install-node.sh`, the guides and the walk-test tools.
 
 Save a private backup of each router first (System → Backup / Flash firmware). Backups and /etc/mesh-sync can hold Wi-Fi keys, so never post them.
 
@@ -32,13 +32,13 @@ Instead of the zip bundle, every node can take the packages from the signed mesh
 **1. Add the feed** to each node, from your computer:
 
 ```sh
-ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/main/tools/add-feed.sh | sh'
+ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-openwrt/main/tools/add-feed.sh | sh'
 ```
 
 The script installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds this line to `/etc/apk/repositories.d/customfeeds.list` once:
 
 ```
-https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/feed/packages.adb
+https://raw.githubusercontent.com/miercolesv/mesh-openwrt/feed/packages.adb
 ```
 
 and runs `apk update`. It also unpins mesh-code packages that were installed from `.apk` files with `install-node.sh`, so `apk upgrade` can replace them. Running it again changes nothing. It ends by listing the versions on the feed.

@@ -434,6 +434,47 @@ exec "$d/exec" receive
         self.assertEqual(self.web('enroll', 1, token=r['token'])['state'], 'verified')
         self.assertIn("option canary 'hall'", conf.read_text())
 
+    def test_remove_canary_promotes_remaining_ap_and_edit_rpcs(self):
+        d = self.base / 'flint'
+        script = d / 'test.uc'
+        script.write_text(script.read_text().replace('/etc/init.d/meshmon reload', 'true'))
+        self.call('preview')
+        self.call('publish')
+        # Removing the canary (hall) while floor1 is enrolled auto-promotes floor1.
+        with (d / 'meshmon').open('a') as f:
+            f.write("config node 'flint'\n option host 'local'\n")
+        r = self.web('remove', 1, id='hall')
+        self.assertEqual((r['state'], r['canary']), ('removed', 'floor1'))
+        self.assertIn("option canary 'floor1'", (d / 'meshsync').read_text())
+        # Verify new meshsync rpcd admin methods (edit_node, client_rule, set_roam, reconnect).
+        code = (SRC.parents[2] / 'luci-app-mesh/files/meshsync').read_text()
+        rpc_uc = d / 'admin_rpc.uc'
+        rpc_uc.write_text(code.replace("require('ubus').connect()", "({call:()=>({})})")
+                          .replace('/var/run/mesh-sync/', str(d) + '/run/')
+                          .replace('/var/run/meshmon/', str(d) + '/run/')
+                          .replace('/etc/mesh-sync/', str(d) + '/data/')
+                          .replace('/etc/init.d/meshmon reload', 'true')
+                          .replace('/etc/init.d/meshmon restart', 'true')
+                          .replace('uci.cursor()', f"uci.cursor('{d}', '{d}/delta')")
+                          .replace('return { meshsync:', 'let api = { meshsync:') +
+                          '\nprint(sprintf("%J", api.meshsync[ARGV[0]].call({args:json(ARGV[1])})));')
+        call_rpc = lambda m, **a: json.loads(subprocess.check_output(UC + [rpc_uc, m, json.dumps(a)], text=True))
+        self.assertEqual(call_rpc('edit_node', id='floor1', label='Upstairs', parent='flint', port='eth0',
+                                  min_mbps='2500', roam_disabled=True, canary=False)['state'], 'saved')
+        self.assertEqual(call_rpc('edit_node', id='floor1', parent='floor1')['error'], 'invalid-parent')
+        self.assertEqual(call_rpc('client_rule', mac='02:00:00:00:01:0c', name='Living TV',
+                                  steer=False, prefer='flint')['state'], 'saved')
+        self.assertEqual(call_rpc('set_roam', profile='sensitive'), dict(state='saved', profile='sensitive'))
+        self.assertEqual(call_rpc('set_roam', profile='bogus')['error'], 'invalid-profile')
+        self.assertEqual(call_rpc('reconnect'), dict(state='restarted'))
+        summary = call_rpc('summary')
+        self.assertEqual(summary['roam_profile'], 'sensitive')
+        fl = next(x for x in summary['nodes'] if x['id'] == 'floor1')
+        self.assertEqual((fl['label'], fl['port'], fl['min_mbps'], fl['roam_disabled']),
+                         ('Upstairs', 'eth0', 2500, True))
+        self.assertIn("option name 'Living TV'", (d / 'meshmon').read_text())
+        self.assertIn("option steer '0'", (d / 'meshmon').read_text())
+
     def test_setup_controller_from_luci(self):
         d = self.base / 'flint'
         for f in ('desired.json', 'draft.json'):
@@ -668,6 +709,23 @@ class Steering(Sync):
         (self.base / 'hall/nr').unlink()
         self.call('reconcile')
         self.assertFalse((self.base / 'hall/nr').exists())
+
+    def test_multi_candidate_and_2g_fallback(self):
+        # Multi-candidate request prepares multiple targets and passes their reports.
+        self.queue(candidates=[dict(dst=self.ids[2], to='floor1'), dict(dst=self.ids[2], to='floor1')])
+        self.assertIn('submitted', self.call('steer'))
+        msg = json.loads(self.sent.read_text())
+        self.assertEqual(len(msg['neighbors']), 2)
+        # Emergency 5 GHz -> 2.4 GHz fallback is accepted only with fallback=True.
+        self.sent.unlink()
+        (self.base / ('hall/run/steer-' + self.ids[0].replace(':', ''))).unlink()
+        (self.base / 'hall/run/steer-last').unlink()
+        ubus = (self.base / 'floor1/ubus.uc')
+        ubus.write_text(ubus.read_text().replace('freq:5180', 'freq:2412'))
+        self.queue()
+        self.assertIn('source-band-mismatch', self.call('steer'))
+        self.queue(fallback=True)
+        self.assertIn('submitted', self.call('steer'))
 
 
 # Steering reuses the Sync fixtures but not its tests.

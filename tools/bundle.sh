@@ -1,10 +1,11 @@
 #!/bin/sh
-# Assemble the release ZIP from dist/: four APKs, install and upgrade guides,
+# Assemble the release ZIP from dist/: five APKs, install and upgrade guides,
 # workstation helpers and one SHA256SUMS covering every file in the archive.
 set -eu
 cd "$(dirname "$0")/.."
-version=0.7.0
-release=$version-r1
+release=$(sed -n 's/^version=//p' tools/build-apk.sh)
+[ -n "$release" ] || { echo "no version= line in tools/build-apk.sh" >&2; exit 1; }
+version=${release%-r*}
 out="dist/mesh-$version"
 for name in mesh-agent mesh-controller mesh-sync luci-app-mesh luci-app-mesh-ap; do
     [ -f "dist/$name-$release.apk" ] || { echo "run tools/build-apk.sh first" >&2; exit 1; }

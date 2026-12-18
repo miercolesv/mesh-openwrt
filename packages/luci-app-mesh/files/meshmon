@@ -92,15 +92,43 @@ function paths(nodes, bridges, root) {
     }
 }
 
+// Read-only client directory from DHCP leases and meshmon client rules.
+function directory(cursor) {
+    let info = {};
+    for (let line in split(fs.readfile('/tmp/dhcp.leases') || '', '\n')) {
+        let f = split(trim(line), /[ \t]+/);
+        if (length(f) < 4) continue;
+        let mac = lc(f[1] || '');
+        if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) continue;
+        let ip = match(f[2] || '', /^[0-9a-fA-F.:]{3,45}$/) ? f[2] : null;
+        let host = f[3] && f[3] != '*' && !match(f[3], /[[:cntrl:]]/) ? substr(f[3], 0, 64) : null;
+        info[mac] = { name:host, ip, steer:true, prefer:null };
+    }
+    cursor.foreach('meshmon', 'client', function(cfg) {
+        let mac = lc(cfg.mac || '');
+        if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return;
+        let cur = info[mac] || { name:null, ip:null, steer:true, prefer:null };
+        if (type(cfg.name) == 'string' && length(cfg.name) && !match(cfg.name, /[[:cntrl:]]/))
+            cur.name = substr(cfg.name, 0, 64);
+        cur.steer = cfg.steer != '0';
+        cur.prefer = type(cfg.prefer) == 'string' && match(cfg.prefer, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ?
+            cfg.prefer : null;
+        info[mac] = cur;
+    });
+    return info;
+}
+
 function status() {
     let bridges = {}, roots = [];
     let nodes = [], now = clock(true)[0];
     let cursor = require('uci').cursor();
+    let dir = directory(cursor);
     cursor.foreach('meshmon', 'node', function(cfg) {
         let id = cfg['.name'];
         if (!cfg.host || !match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return;
         let n = { id, label:cfg.label || id, parent:cfg.parent || null,
-            port:cfg.port || null, state:'waiting', age:null };
+            port:cfg.port || null, roam_disabled:cfg.roam_disabled == '1',
+            steering:null, state:'waiting', age:null };
         push(nodes, n);
         if (cfg.host === 'local') push(roots,id);
         if (cfg.sync == '1' || cfg.host === 'local') {
@@ -118,12 +146,19 @@ function status() {
             n.age = now - s.seen;
             n.board = s.board;
             n.release = s.release;
+            if (s.steering === 'active' || s.steering === 'shadow') n.steering = s.steering;
             if (n.age >= 30) {
                 n.state = 'stale';
                 return;
             }
             n.state = length(s.warnings) ? 'partial' : 'online';
             for (let k in ['clients','links','history','radios','warnings','weak','rf']) n[k] = s[k];
+            if (type(n.clients) == 'array') {
+                n.clients = map(n.clients, function(c) {
+                    let meta = dir[c.mac];
+                    return meta ? { ...c, name:meta.name, ip:meta.ip, steer:meta.steer, prefer:meta.prefer } : c;
+                });
+            }
             if (n.age < 15 && s.bridge) bridges[id] = s.bridge;
             uplink(n, cfg);
         } catch (e) {}
@@ -137,6 +172,13 @@ function roaming() {
         let s = json(fs.readfile('/var/run/meshmon/roam'));
         let age = clock(true)[0] - s.seen;
         if (age >= 0 && age < 8) {
+            let dir = directory(require('uci').cursor());
+            if (type(s.clients) == 'array') {
+                s.clients = map(s.clients, function(c) {
+                    let meta = dir[c.mac];
+                    return meta ? { ...c, name:meta.name, ip:meta.ip, steer:meta.steer, prefer:meta.prefer } : c;
+                });
+            }
             // Transition requests sent in active mode for the current revision.
             s.steers = [];
             try {
@@ -144,9 +186,12 @@ function roaming() {
                 for (let x in (type(log?.items) == 'array' ? log.items : []))
                     if (x?.revision === s.revision && type(x.at) == 'int' && type(x.state) == 'string' &&
                         match(x.state, /^[a-z-]{1,48}$/))
-                        push(s.steers, { mac:x.mac, from:x.from, to:x.to, state:x.state,
+                        push(s.steers, { mac:x.mac, name:dir[x.mac]?.name ?? null, from:x.from, to:x.to, state:x.state,
                             age:clock(true)[0] - x.at });
             } catch (e) {}
+            if (type(s.history) == 'array') {
+                s.history = map(s.history, e => dir[e.mac]?.name ? { ...e, name:dir[e.mac].name } : e);
+            }
             let raw = fs.readfile('/var/run/mesh-sync/trial-result');
             if (raw) {
                 let t = json(raw);

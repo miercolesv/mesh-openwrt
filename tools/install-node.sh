@@ -30,7 +30,7 @@ done
 node=$1
 case "$node" in -*|*[!A-Za-z0-9.:_@-]*|'') usage ;; esac
 
-version=${VERSION:-0.7.0-r1}
+version=${VERSION:-0.8.0-r1}
 dir=${APK_DIR:-$(dirname "$0")}
 names='mesh-agent mesh-sync'
 [ "$luci" = 1 ] && names="$names luci-app-mesh-ap"

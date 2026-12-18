@@ -48,11 +48,15 @@ function summary() {
         let id = n['.name'];
         if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return;
         let s = read(run + id + '.json'), missing = [];
+        let live = read('/var/run/meshmon/' + id + '.json');
         for (let m in (type(s?.missing) == 'array' ? slice(s.missing, 0, 16) : []))
             if (type(m?.section) == 'string' && match(m.section, /^[a-zA-Z0-9_]{1,64}$/) &&
                 type(m.why) == 'string' && match(m.why, /^[a-z0-9-]{1,32}$/))
                 push(missing, m.section + ': ' + m.why);
         push(nodes, { id, label:n.label || id, parent:n.parent, host:n.host, port:n.port,
+            min_mbps:match(n.min_mbps || '', /^[1-9][0-9]{0,5}$/) ? int(n.min_mbps) : null,
+            roam_disabled:n.roam_disabled == '1',
+            live_steering:(live?.steering === 'active' || live?.steering === 'shadow') ? live.steering : null,
             enrolled:n.sync == '1' || id === cfg.id, state:s?.state || 'waiting',
             revision:s?.revision, age:s ? now - s.at : null, missing });
     });
@@ -82,6 +86,8 @@ function summary() {
     }
     return { discovery, revision:d.revision, ssid:d.profile.ssid, encryption:d.profile.encryption,
         roaming:length(keys(roaming)) ? roaming : null,
+        roam_profile:index(['sensitive','normal','lazy'], cfg.roam_profile) >= 0 ? cfg.roam_profile : 'normal',
+        steering:cfg.steering === 'active' ? 'active' : 'shadow',
         previous:d.previous ? { ssid:d.previous.ssid, encryption:d.previous.encryption } : null,
         controller:cfg.id, canary:cfg.canary, nodes, history, busy:!!fs.stat(run + 'queue') };
 }
@@ -144,9 +150,115 @@ function setup() {
     return { state:'initialized' };
 }
 
+// Update an AP's monitoring metadata, wiring, maintenance flag or First AP role.
+function edit_node(req) {
+    let a = req.args, c = uci.cursor(), cfg = c.get_all('meshsync', 'local');
+    if (cfg?.controller != '1') return { error:'controller-only' };
+    let id = a.id;
+    if (type(id) != 'string' || !match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/)) return { error:'invalid-node' };
+    let n = c.get_all('meshmon', id);
+    if (!n || n['.type'] != 'node') return { error:'invalid-node' };
+    if (length(keys(c.changes('meshmon') || {}))) return { error:'pending-config' };
+    if (a.label != null) {
+        if (type(a.label) != 'string' || length(a.label) > 80 || match(a.label, /[[:cntrl:]]/))
+            return { error:'invalid-label' };
+        if (length(trim(a.label))) c.set('meshmon', id, 'label', trim(a.label));
+        else c.delete('meshmon', id, 'label');
+    }
+    if (n.host !== 'local') {
+        if (a.parent != null) {
+            if (type(a.parent) != 'string' || !match(a.parent, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ||
+                a.parent === id || c.get('meshmon', a.parent) != 'node') return { error:'invalid-parent' };
+            // Prevent parent cycles.
+            let cur = a.parent, seen = {};
+            seen[id] = true;
+            while (cur) {
+                if (seen[cur]) return { error:'parent-cycle' };
+                seen[cur] = true;
+                let p = c.get_all('meshmon', cur);
+                cur = p?.host === 'local' ? null : p?.parent;
+            }
+            c.set('meshmon', id, 'parent', a.parent);
+        }
+        if (a.port != null) {
+            if (type(a.port) != 'string' || (length(a.port) && !match(a.port, /^[a-zA-Z0-9_.-]{1,15}$/)))
+                return { error:'invalid-port' };
+            if (length(a.port)) c.set('meshmon', id, 'port', a.port);
+            else c.delete('meshmon', id, 'port');
+        }
+        if (a.min_mbps != null) {
+            let v = '' + a.min_mbps;
+            if (length(v) && (!match(v, /^[1-9][0-9]{0,5}$/) || int(v) < 10 || int(v) > 100000))
+                return { error:'invalid-speed' };
+            if (length(v)) c.set('meshmon', id, 'min_mbps', v);
+            else c.delete('meshmon', id, 'min_mbps');
+        }
+    }
+    if (a.roam_disabled != null) {
+        if (a.roam_disabled) c.set('meshmon', id, 'roam_disabled', '1');
+        else c.delete('meshmon', id, 'roam_disabled');
+    }
+    if (!c.commit('meshmon')) return { error:'save-failed' };
+    if (a.canary === true && n.host !== 'local') {
+        if (n.sync != '1') return { error:'not-enrolled' };
+        c.set('meshsync', 'local', 'canary', id);
+        if (!c.commit('meshsync')) return { error:'save-failed' };
+    }
+    shell('/etc/init.d/meshmon reload');
+    return { state:'saved', id };
+}
+
+// Per-client steering exclusion, preferred AP and friendly name (like Deco / ASUS).
+function client_rule(req) {
+    let a = req.args, c = uci.cursor();
+    if (c.get('meshsync', 'local', 'controller') != '1') return { error:'controller-only' };
+    let mac = type(a.mac) == 'string' ? lc(a.mac) : '';
+    if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return { error:'invalid-mac' };
+    let name = type(a.name) == 'string' ? trim(a.name) : '';
+    if (length(name) > 64 || match(name, /[[:cntrl:]]/)) return { error:'invalid-name' };
+    let prefer = type(a.prefer) == 'string' ? a.prefer : '';
+    if (length(prefer) && (!match(prefer, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) || c.get('meshmon', prefer) != 'node'))
+        return { error:'invalid-node' };
+    let steer = a.steer !== false;
+    let sec = 'cli_' + replace(mac, /:/g, '');
+    if (steer && !length(prefer) && !length(name)) {
+        c.delete('meshmon', sec);
+    } else {
+        c.set('meshmon', sec, 'client');
+        c.set('meshmon', sec, 'mac', mac);
+        if (length(name)) c.set('meshmon', sec, 'name', name);
+        else c.delete('meshmon', sec, 'name');
+        if (!steer) c.set('meshmon', sec, 'steer', '0');
+        else c.delete('meshmon', sec, 'steer');
+        if (length(prefer)) c.set('meshmon', sec, 'prefer', prefer);
+        else c.delete('meshmon', sec, 'prefer');
+    }
+    if (!c.commit('meshmon')) return { error:'save-failed' };
+    return { state:'saved', mac };
+}
+
+function set_roam(req) {
+    let c = uci.cursor(), p = req.args.profile;
+    if (c.get('meshsync', 'local', 'controller') != '1') return { error:'controller-only' };
+    if (index(['sensitive', 'normal', 'lazy'], p) < 0) return { error:'invalid-profile' };
+    c.set('meshsync', 'local', 'roam_profile', p);
+    if (!c.commit('meshsync')) return { error:'save-failed' };
+    return { state:'saved', profile:p };
+}
+
+function reconnect() {
+    if (uci.cursor().get('meshsync', 'local', 'controller') != '1') return { error:'controller-only' };
+    let r = shell('/etc/init.d/meshmon restart');
+    return r.rc == 0 ? { state:'restarted' } : { error:'restart-failed', detail:r.out };
+}
+
 return { meshsync: {
     summary: { call:summary },
     setup: { call:setup },
     submit: { args:{ action:'', payload:'' }, call:submit },
-    result: { args:{ id:'' }, call:result }
+    result: { args:{ id:'' }, call:result },
+    edit_node: { args:{ id:'', label:null, parent:null, port:null, min_mbps:null, roam_disabled:null, canary:null }, call:edit_node },
+    client_rule: { args:{ mac:'', name:'', steer:true, prefer:'' }, call:client_rule },
+    set_roam: { args:{ profile:'' }, call:set_roam },
+    reconnect: { call:reconnect }
 } };

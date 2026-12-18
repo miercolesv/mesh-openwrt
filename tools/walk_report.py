@@ -107,7 +107,7 @@ class Policy:
             ('missed_20ms_worst', max(self.missing) if self.missing else None),
             ('moves_observed', sum(n for k, n in kinds.items() if k in MOVES)),
             ('returns_within_60s', kinds['returned within 60s']),
-            ('suggestions', kinds['would suggest']),
+            ('suggestions', kinds['would suggest'] + kinds['transition requested']),
             ('suggested_target_authorized', kinds['suggested target authorized'] + kinds['trace target authorized']),
             ('different_target', kinds['different target authorized'] + kinds['trace different target']),
             ('no_move_observed', kinds['no move observed']),

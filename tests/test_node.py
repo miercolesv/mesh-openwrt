@@ -165,6 +165,14 @@ class Node(unittest.TestCase):
         self.assertFalse((self.d / 'data/agent.json').exists())
         s = self.rpc('status')
         self.assertEqual((s['node']['id'], s['sync']['enrolled']), ('hall', False))
+        # Paired keys without agent.json still report paired=True so Leave mesh works.
+        keys.write_text('command="/usr/bin/mesh-sync receive",no-pty ssh-ed25519 AAAAsync\n')
+        self.assertTrue(self.rpc('status')['sync']['paired'])
+        self.assertEqual(self.rpc('leave'), dict(state='left', keys_removed=1))
+        self.assertFalse(self.rpc('status')['sync']['paired'])
+        # Survey error in survey.log is surfaced when no survey is running.
+        (self.d / 'radio/survey.log').write_text('scan refused: Device or resource busy\n')
+        self.assertEqual(self.rpc('status')['survey_error'], 'scan refused: Device or resource busy')
         (self.d / 'data/agent.json').write_text(json.dumps(dict(epoch='e', revision=3, pending=dict(revision=4))))
         self.assertEqual(self.rpc('leave')['error'], 'change-pending')
 

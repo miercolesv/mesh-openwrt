@@ -249,3 +249,138 @@ class Roam(unittest.TestCase):
         self.assertEqual([x['kind'] for x in outcomes][-2:], ['trace target authorized', 'trace accepted'])
         ack['events'][0]['token'] = 8
         self.assertEqual(replay(start, ack, frame(2, B))[-1]['history'][-1]['kind'], 'trace no response')
+
+    def test_sticky_freeze_and_unfreeze(self):
+        # Repeated failures with |dRSSI| < 3 dB freeze a sticky client for 300 s;
+        # moving (|dRSSI| >= 3 dB) unfreezes immediately.
+        frames = [frame(0, signal=-78), frame(1, signal=-78), frame(2, signal=-78),
+                  frame(3, signal=-78, code=6)]
+        # Jump past backoff (60s -> now=180), fail a 2nd time at -79, then 3rd time at -78 -> frozen.
+        f4 = frame(20, signal=-79, code=6)
+        f4['now'] = 200
+        f4['nodes']['flint']['seen'] = 200
+        f4['nodes']['flint']['seq'] = 200000
+        f5 = frame(50, signal=-78, code=6)
+        f5['now'] = 360
+        f5['nodes']['flint']['seen'] = 360
+        f5['nodes']['flint']['seq'] = 360000
+        # Advance past 240s backoff (to 610, still inside 300s freeze from 360 -> 660).
+        f6 = frame(90, signal=-78)
+        f6['now'] = 610
+        f6['nodes']['flint']['seen'] = 610
+        f6['nodes']['flint']['seq'] = 610000
+        f7 = frame(91, signal=-82)  # |dRSSI| = 4 >= 3 -> unfreezes!
+        f7['now'] = 615
+        f7['nodes']['flint']['seen'] = 615
+        f7['nodes']['flint']['seq'] = 615000
+        rows = replay(*frames, f4, f5, f6, f7)
+        self.assertEqual(rows[-2]['clients'][0]['reason'], 'sticky client freeze')
+        self.assertNotEqual(rows[-1]['clients'][0]['reason'], 'sticky client freeze')
+
+    def test_adaptive_thresholds_and_clean_roam(self):
+        # Ping-pong return within 60 s tightens thresh & min_gain; staying >= 60 s relaxes them.
+        rows = replay(frame(0), frame(1), frame(2), frame(3, B), frame(4, A))
+        c = rows[-1]['clients'][0]
+        self.assertEqual(c['thresh'], -71)
+        self.assertEqual(c['min_gain'], 7)
+        # Clean roam that stays >= 60 s relaxes thresholds.
+        f0, f1, f2, f3 = frame(0), frame(1), frame(2), frame(3, B)
+        stay = []
+        for dt in (20, 40, 65):
+            fx = frame(16, B, signal=-60)
+            fx['now'] = f3['now'] + dt
+            for n in fx['nodes'].values():
+                n['seen'] = fx['now']
+                n['seq'] = fx['now'] * 1000
+            stay.append(fx)
+        rows2 = replay(f0, f1, f2, f3, *stay)
+        c2 = rows2[-1]['clients'][0]
+        self.assertEqual(c2['thresh'], -69)
+        self.assertEqual(c2['min_gain'], 5)
+
+    def test_uplink_speed_and_multi_candidate(self):
+        # Slow 100 Mbps uplink requires +6 dB extra gain vs 1000+ Mbps AP.
+        frames = [frame(i, gain=10) for i in range(3)]
+        for f in frames:
+            f['nodes']['flint']['speed'] = 10000
+            f['nodes']['hall']['speed'] = 100
+        row = replay(*frames)[-1]['clients'][0]
+        self.assertEqual(row['reason'], 'gain below 12 dB')
+        # Multi-candidate BTM queues up to 3 ranked targets in active mode.
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / 'steer'
+            script = Path(tmp) / 'roam'
+            script.write_text(SCRIPT.read_text().replace("let live = false, steering = 'shadow';",
+                                                         "let live = true, steering = 'active';")
+                              .replace('/var/run/mesh-sync/steer', str(queue)))
+            cmd = [os.getenv('UCODE', 'ucode')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', os.environ['UCLIB'] + '/*.so']
+            multi = [frame(i, gain=10) for i in range(3)]
+            for f in multi:
+                f['nodes']['flint']['radios'][0]['clients'][0]['obs']['reports'].append(
+                    dict(bssid=C, age=100, rcpi=84))
+            subprocess.run(cmd + [script, 'replay'], input=''.join(json.dumps(f) + '\n' for f in multi),
+                           text=True, capture_output=True, check=True, timeout=5)
+            q = json.loads(queue.read_text())
+            self.assertEqual(q['candidates'], [dict(dst=B, to='hall'), dict(dst=C, to='floor1')])
+
+    def test_emergency_2g_fallback_and_critical_transfer(self):
+        # At <= -80 dBm on 5 GHz with no 5 GHz candidate, a strong 2.4 GHz target
+        # (RCPI >= 80, gain >= minGain+4) triggers emergency fallback even during busy transfer.
+        frames = [frame(i, signal=-82, gain=12, transfer=5000000) for i in range(3)]
+        for f in frames:
+            f['nodes']['hall']['radios'][0]['freq'] = 2412
+            f['nodes']['flint']['radios'][0]['clients'][0]['obs']['reports'] = [
+                dict(bssid=A, age=100, rcpi=60), dict(bssid=B, age=100, rcpi=86)]
+        row = replay(*frames)[-1]['clients'][0]
+        self.assertEqual(row['reason'], 'would suggest')
+        self.assertTrue(row['fallback'])
+        self.assertEqual(row['to'], 'hall')
+
+    def test_profiles_and_client_rules(self):
+        # Sensitive profile triggers after 2 samples at -69 dBm with 5 dB gain.
+        frames = [dict(frame(i, signal=-69, gain=5), profile='sensitive') for i in range(2)]
+        self.assertEqual(replay(*frames)[-1]['clients'][0]['reason'], 'would suggest')
+        # Per-client steering exclusion and preferred AP.
+        dis = dict(frame(0), rules={MAC: dict(steer=False, prefer=None)})
+        self.assertEqual(replay(dis)[-1]['clients'][0]['reason'], 'steering disabled')
+        hold = dict(frame(0, signal=-78), rules={MAC: dict(steer=True, prefer='flint')})
+        self.assertEqual(replay(hold)[-1]['clients'][0]['reason'], 'preferred AP')
+        pull = [dict(frame(i, signal=-62, gain=2), rules={MAC: dict(steer=True, prefer='hall')}) for i in range(3)]
+        for f in pull:
+            f['nodes']['flint']['radios'][0]['clients'][0]['obs']['reports'] = [
+                dict(bssid=A, age=100, rcpi=80), dict(bssid=B, age=100, rcpi=84)]
+        self.assertEqual(replay(*pull)[-1]['clients'][0]['reason'], 'would suggest')
+        self.assertEqual(replay(*pull)[-1]['clients'][0]['to'], 'hall')
+
+    def test_live_token_correlation_and_response_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            queue = Path(tmp) / 'steer'
+            script = Path(tmp) / 'roam'
+            script.write_text(SCRIPT.read_text().replace("let live = false, steering = 'shadow';",
+                                                         "let live = true, steering = 'active';")
+                              .replace('/var/run/mesh-sync/steer', str(queue)))
+            cmd = [os.getenv('UCODE', 'ucode')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', os.environ['UCLIB'] + '/*.so']
+            frames = [frame(i) for i in range(3)]
+            f3 = frame(3)
+            f3['steers'] = [dict(at=111, mac=MAC, from_='flint', to='hall', state='submitted', token=42, revision=1)]
+            f3['steers'][0]['from'] = f3['steers'][0].pop('from_')
+            f4 = frame(4)
+            f4['now'] = 117
+            f4['nodes']['flint']['seen'] = 117
+            f4['nodes']['flint']['seq'] = 117000
+            f5 = frame(5)
+            f5['now'] = 122
+            f5['nodes']['flint']['seen'] = 122
+            f5['nodes']['flint']['seq'] = 122000
+            r = subprocess.run(cmd + [script, 'replay'],
+                               input=''.join(json.dumps(f) + '\n' for f in [*frames, f3, f4, f5]),
+                               text=True, capture_output=True, check=True, timeout=5)
+            rows = list(map(json.loads, r.stdout.splitlines()))
+            kinds = [h['kind'] for h in rows[-1]['history']]
+            self.assertIn('BTM no response', kinds)
+            self.assertIn('no move observed', kinds)
+            self.assertEqual(rows[-1]['clients'][0]['reason'], 'refusal backoff')

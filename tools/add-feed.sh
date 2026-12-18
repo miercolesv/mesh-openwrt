@@ -2,7 +2,7 @@
 # Add the signed mesh-code package feed to an OpenWrt 25.12 router (apk-tools v3).
 # Run on the router as root:
 #
-#   wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/main/tools/add-feed.sh | sh
+#   wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-openwrt/main/tools/add-feed.sh | sh
 #
 # Installs the feed's public key in /etc/apk/keys/, adds the feed to
 # /etc/apk/repositories.d/customfeeds.list (once), lets packages that were
@@ -11,7 +11,7 @@
 #
 # Optional argument: a different feed URL (the directory holding packages.adb).
 set -e
-FEED=${1:-https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/feed}
+FEED=${1:-https://raw.githubusercontent.com/miercolesv/mesh-openwrt/feed}
 FEED=${FEED%/}
 KEY=/etc/apk/keys/mesh-feed.pem
 LIST=/etc/apk/repositories.d/customfeeds.list

@@ -86,11 +86,13 @@ class Active(unittest.TestCase):
                                        op_class=115, channel=0, duration=50, ssid='Lab'))
         first, second = (r['data']['roam'] for r in records)
         self.assertTrue(first['available'])
+        self.assertEqual(first['steering'], 'active')
         sta = next(s for s in second['stations'] if s['mac'] == '02:00:00:00:01:0c')
         self.assertTrue(sta['capable'])
         self.assertEqual(sorted((x['bssid'], x['rcpi']) for x in sta['reports']),
                          [('02:00:00:00:00:bb', 100), ('02:00:00:00:00:cc', 130)])
         self.assertEqual(sta['code'], 6)
+        self.assertEqual(sta['token'], 7)
         self.assertGreater(sta['age'], 0)
         other = next(s for s in second['stations'] if s['mac'] == '02:00:00:00:01:0d')
         self.assertFalse(other['capable'])
@@ -104,7 +106,35 @@ class Active(unittest.TestCase):
         # Without the local opt-in the agent keeps reading usteer and sends nothing.
         records, err = self.run_agent('shadow')
         self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]['data']['roam']['steering'], 'shadow')
         self.assertNotIn('REQUESTS', err)
+
+    def test_dynamic_neighbors_reload_and_2g_fallback_sweep(self):
+        # Neighbors hint written after startup is picked up dynamically; critically
+        # weak 5 GHz stations (<= -80 dBm) also sweep 2.4 GHz (op_class 81).
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            hint = d / 'neighbors.json'
+            ubus = UBUS.replace('signal:-76', 'signal:-82')
+            uloop = ULOOP.replace('sleep(20);',
+                                  f'require("fs").writefile("{hint}", \'{{"classes":[124]}}\'); sleep(20);')
+            for name, body in (('ubus.uc', ubus), ('uloop.uc', uloop), ('uci.uc', UCI.replace('STEERING', 'active'))):
+                (d / name).write_text(body)
+            (d / 'nl80211.uc').write_text((ROOT / 'tests/mocks/nl80211.uc').read_text())
+            script = d / 'agent'
+            script.write_text(AGENT.read_text()
+                              .replace('/var/run/mesh-sync/neighbors.json', str(hint))
+                              .replace('now - active.sent < 1000', 'false')
+                              .replace('now - (active.asked[c.mac] || 0) < 10000', 'false')
+                              .replace('sleep(5000)', 'exit(0)'))
+            cmd = [UC, '-L', str(d / '*.uc')]
+            if os.getenv('UCLIB'):
+                cmd += ['-L', str(Path(os.environ['UCLIB']) / '*.so')]
+            r = subprocess.run(cmd + [str(script), 'hall', 'stream'], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            info = json.loads(r.stderr.split('REQUESTS ')[1].split(' SUBS ')[0])
+            # First tick swept default 115; after neighbors.json loaded [124], second tick hits 81 (2.4G fallback).
+            self.assertEqual([x['op_class'] for x in info], [115, 81])
 
 
 if __name__ == '__main__':

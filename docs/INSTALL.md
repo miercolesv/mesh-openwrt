@@ -49,7 +49,7 @@ In LuCI → Network → Wireless, check both intended main AP interfaces, their 
 
 ## 2. Install packages
 
-Use the extracted **mesh-0.7.0.zip** package bundle. It contains four unsigned development APKs, INSTALL.md, UPGRADE.md, the workstation helpers and SHA256SUMS. GitHub's source ZIP contains source files. To build the APKs yourself, follow [the SDK build steps](../README.md#packages) and use the files in dist/. Only use `--allow-untrusted` with local files from a trusted source. The bundled hashes check integrity. Install dependencies from the normal signed OpenWrt feeds.
+Use the extracted **mesh-0.7.0.zip** package bundle. It contains five unsigned development APKs, INSTALL.md, UPGRADE.md, the workstation helpers and SHA256SUMS. GitHub's source ZIP contains source files. To build the APKs yourself, follow [the SDK build steps](../README.md#packages) and use the files in dist/. Only use `--allow-untrusted` with local files from a trusted source. The bundled hashes check integrity. Install dependencies from the normal signed OpenWrt feeds.
 
 | Device | Packages | Restart after upgrade |
 | --- | --- | --- |

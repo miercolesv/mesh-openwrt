@@ -154,7 +154,7 @@ return view.extend({
 					'click': ui.createHandlerFn(this, () => this.run(() => callPair('start'))) }, _('Start pairing')));
 				if (!n.id)
 					items.push(E('div', { 'class': 'cbi-value-description' }, _('Save a node ID and networks first.')));
-				if (s.enrolled)
+				if (s.enrolled || s.paired)
 					items.push(' ', E('button', { 'class': 'btn cbi-button cbi-button-negative',
 						'click': () => this.confirm(_('Leave the mesh'),
 							_('Remove the controller\'s keys and this node\'s enrollment? Wi-Fi keeps its current settings and steering returns to usteer. Remove the node on the router\'s Mesh Wi-Fi page too.'),
@@ -179,7 +179,10 @@ return view.extend({
 						r => ui.addNotification(null, E('p', {}, r.message || _('Done.')), 'info'))) },
 				next == 'active' ? _('Switch to active steering') : _('Return to shadow mode')));
 
-		this.surveyBox.replaceChildren(cbiTable([ _('Interface'), _('MHz'), _('Width'), _('Last survey'), '' ],
+		const surveyItems = [];
+		if (data.survey_error)
+			surveyItems.push(E('div', { 'class': 'alert-message warning' }, _('Last survey error:') + ' ' + data.survey_error));
+		surveyItems.push(cbiTable([ _('Interface'), _('MHz'), _('Width'), _('Last survey'), '' ],
 			data.interfaces.map(i => {
 				const last = data.surveys.find(x => x.dev == i.dev);
 				return [ i.dev, i.frequency_mhz, i.width ? i.width + ' MHz' : null,
@@ -191,6 +194,7 @@ return view.extend({
 								() => ui.addNotification(null, E('p', {}, _('Survey started. Results appear in Radio advice on the router.')), 'info'))) },
 						data.survey_running ? _('Running…') : _('Survey')) ];
 			})));
+		this.surveyBox.replaceChildren(...surveyItems);
 	},
 
 	render(data) {

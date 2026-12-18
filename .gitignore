@@ -12,3 +12,4 @@ __pycache__/
 *-feed.key
 *.rsa
 /feed/
+/firmware-BIG/

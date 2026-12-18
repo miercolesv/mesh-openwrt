@@ -24,7 +24,11 @@
                 "meshsync": [
                     "submit",
                     "result",
-                    "setup"
+                    "setup",
+                    "edit_node",
+                    "client_rule",
+                    "set_roam",
+                    "reconnect"
                 ]
             }
         }

@@ -69,7 +69,7 @@ jobs:
   feed:
     needs: test
     if: >-
-      github.repository == 'miercolesv/mesh-cl4ude' && github.ref == 'refs/heads/main' &&
+      github.repository == 'miercolesv/mesh-openwrt' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     permissions:

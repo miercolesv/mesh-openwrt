@@ -315,9 +315,22 @@ function steerAgent(q, s) {
             'bad-neighbor-report');
         return { state:'prepared', report:v[2], channel:r.channel, band:r.freq < 3000 ? 2 : 5 };
     }
-    ensure(q.phase === 'send' && type(q.channel) == 'int' && reportOK(q.report, q.dst, q.channel), 'invalid-steer');
+    ensure(q.phase === 'send', 'invalid-steer');
+    let reports = [];
+    if (type(q.reports) == 'array' && length(q.reports) >= 1 && length(q.reports) <= 3) {
+        for (let item in q.reports) {
+            ensure(address(item?.dst) && type(item.channel) == 'int' &&
+                reportOK(item.report, item.dst, item.channel), 'invalid-steer');
+            push(reports, item.report);
+        }
+    } else {
+        ensure(type(q.channel) == 'int' && reportOK(q.report, q.dst, q.channel), 'invalid-steer');
+        push(reports, q.report);
+    }
     let r = managedBss(bus, s.profile, q.src);
-    ensure((r.freq < 3000 ? 2 : 5) === q.band, 'band-mismatch');
+    let srcBand = r.freq < 3000 ? 2 : 5;
+    let fallbackOK = q.fallback === true && srcBand === 5 && q.band === 2;
+    ensure(srcBand === q.band || fallbackOK, 'band-mismatch');
     ensure(r.section.bss_transition == '1', 'btm-disabled');
     let list = bus.call(r.obj, 'get_clients', {});
     let sta = list?.clients?.[q.mac];
@@ -331,7 +344,7 @@ function steerAgent(q, s) {
     save(key, { boot, at:now() });
     save(run + 'steer-last', { boot, at:now() });
     bus.call(r.obj, 'bss_transition_request', { addr:q.mac, dialog_token:token,
-        neighbors:[q.report], disassociation_imminent:false, disassociation_timer:0,
+        neighbors:reports, disassociation_imminent:false, disassociation_timer:0,
         abridged:false, validity_period:50, mbo_reason:0, cell_pref:0, reassoc_delay:0 });
     ensure(!bus.error(), 'request-error');
     return { state:'submitted', token };
@@ -661,13 +674,20 @@ function web(d, list) {
         ensure(!length(keys(c.changes('meshmon') || {})), 'pending-config');
         ensure(c.delete('meshmon', id) && c.commit('meshmon'), 'remove-failed');
         if (cfg.canary === id) {
-            c.delete('meshsync', 'local', 'canary');
+            let nextCanary = null;
+            c.foreach('meshmon', 'node', function(n) {
+                if (!nextCanary && n.sync == '1' && n.host !== 'local' && n['.name'] !== cfg.id)
+                    nextCanary = n['.name'];
+            });
+            if (nextCanary) c.set('meshsync', 'local', 'canary', nextCanary);
+            else c.delete('meshsync', 'local', 'canary');
             c.commit('meshsync');
-            cfg.canary = null;
+            cfg.canary = nextCanary;
         }
         fs.unlink(run + id + '.json');
+        fs.unlink('/var/run/meshmon/' + id + '.json');
         system('/etc/init.d/meshmon reload >/dev/null', 10000);
-        return { state:'removed', id };
+        return { state:'removed', id, canary:cfg.canary };
     }
     if (a == 'rollback') {
         ensure(d.previous, 'no-previous-profile');
@@ -766,15 +786,35 @@ function steerController(d, list) {
     let byId = {}, c = uci.cursor();
     for (let peer in list) byId[peer.id] = peer;
     let from = byId[q.from], to = byId[q.to];
-    ensure(from && to && from.id !== to.id, 'unknown-pair');
-    for (let n in [from, to]) ensure(c.get('meshmon', n.id, 'roam_disabled') != '1', 'maintenance');
-    let base = { v:1, epoch:d.epoch, revision:d.revision, op:'steer', mac:q.mac, src:q.src, dst:q.dst };
+    let fallback = q.fallback === true;
+    ensure(from && to && (fallback || from.id !== to.id), 'unknown-pair');
+    ensure(c.get('meshmon', from.id, 'roam_disabled') != '1', 'maintenance');
+    let rawCands = type(q.candidates) == 'array' && length(q.candidates) ? slice(q.candidates, 0, 3) :
+        [{ dst:q.dst, to:q.to }];
+    let prepared = [], firstErr = null;
+    for (let cand in rawCands) {
+        let peer = byId[cand?.to];
+        if (!peer || (!fallback && peer.id === from.id) || !address(cand?.dst) || cand.dst === q.src) continue;
+        ensure(peer.id !== to.id || c.get('meshmon', peer.id, 'roam_disabled') != '1', 'maintenance');
+        if (c.get('meshmon', peer.id, 'roam_disabled') == '1') continue;
+        let t = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'steer',
+            mac:q.mac, src:q.src, dst:cand.dst, phase:'prepare' });
+        if (t.state === 'prepared' && type(t.report) == 'string' && type(t.channel) == 'int')
+            push(prepared, { dst:cand.dst, to:peer.id, report:t.report, channel:t.channel, band:t.band });
+        else if (!firstErr) firstErr = 'target-' + t.state;
+    }
     let result = { at:now(), mac:q.mac, from:from.id, to:to.id, revision:d.revision };
-    let t = request(to, { ...base, phase:'prepare' });
-    if (t.state !== 'prepared' || type(t.report) != 'string' || type(t.channel) != 'int')
-        result.state = 'target-' + t.state;
+    if (!length(prepared))
+        result.state = firstErr || 'target-unknown';
     else {
-        let r = request(from, { ...base, phase:'send', report:t.report, channel:t.channel, band:t.band });
+        let primary = prepared[0];
+        let msg = { v:1, epoch:d.epoch, revision:d.revision, op:'steer', mac:q.mac,
+            src:q.src, dst:primary.dst, phase:'send', report:primary.report,
+            channel:primary.channel, band:primary.band };
+        if (length(prepared) > 1)
+            msg.reports = map(prepared, x => ({ dst:x.dst, report:x.report, channel:x.channel }));
+        if (fallback) msg.fallback = true;
+        let r = request(from, msg);
         result.state = r.state === 'submitted' ? 'submitted' : 'source-' + r.state;
         if (type(r.token) == 'int') result.token = r.token;
     }

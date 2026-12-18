@@ -23,16 +23,29 @@ if (stream) {
     try {
         if (require('uci').cursor().get('meshsync', 'local', 'steering') === 'active')
             active = { reports:{}, btm:{}, asked:{}, caps:{}, turn:{}, sent:0, subscribed:{},
-                classes:null };
+                classes:null, classesMtime:null };
     } catch (e) {}
 }
 function msnow() { let t = clock(true); return t[0] * 1000 + int(t[1] / 1000000); }
+function loadClasses() {
+    let path = '/var/run/mesh-sync/neighbors.json', st = fs.stat(path);
+    if (!st || st.mtime === active.classesMtime) return;
+    active.classesMtime = st.mtime;
+    try {
+        let hint = json(fs.readfile(path));
+        if (type(hint?.classes) == 'array')
+            active.classes = filter(hint.classes, c => index([115, 118, 121, 124, 125], c) >= 0);
+    } catch (e) {}
+}
 // Operating classes swept in rotation, one per request. Peers known from the
 // controller's neighbour list narrow the sweep to the classes in use.
-function classes(freq) {
+// Critically weak 5 GHz stations also sweep 2.4 GHz for emergency fallback.
+function classes(freq, signal) {
     if (freq < 3000) return [81];
     let known = active.classes;
-    return length(known) ? known : [115, 118, 121, 124];
+    let list = length(known) ? slice(known) : [115, 118, 121, 124];
+    if (signal != null && signal <= -80) push(list, 81);
+    return list;
 }
 function opclass(freq) {
     if (freq < 3000) return 81;
@@ -56,12 +69,13 @@ function own(bss, managed) {
             }
             let t = active.btm[c.mac], reply = t && now - t.at > 0 && now - t.at <= 15000;
             push(stations, { mac:c.mac, bssid:b.bssid, reports, capable:!!active.caps[c.mac]?.btm,
-                state:null, code:reply ? t.code : null, age:reply ? now - t.at : null });
+                state:null, code:reply ? t.code : null, age:reply ? now - t.at : null,
+                token:reply ? t.token : null });
         }
     }
     for (let mac in keys(active.reports))
         if (!length(keys(active.reports[mac]))) delete active.reports[mac];
-    return { available:true, radios, stations };
+    return { available:true, steering:'active', radios, stations };
 }
 // One beacon request per weak, capable station every ten seconds and at most
 // one request per second from this AP. Active scan where supported, else passive.
@@ -74,7 +88,7 @@ function measure(bss, managed, conn) {
             let caps = active.caps[c.mac];
             if (!c.authorized || c.signal_dbm == null || c.signal_dbm > -65 || !(caps?.modes & 0x30) ||
                 now - (active.asked[c.mac] || 0) < 10000) continue;
-            let list = classes(b.frequency_mhz), i = (active.turn[c.mac] || 0) % length(list);
+            let list = classes(b.frequency_mhz, c.signal_dbm), i = (active.turn[c.mac] || 0) % length(list);
             active.turn[c.mac] = i + 1;
             active.asked[c.mac] = active.sent = now;
             try {
@@ -96,7 +110,9 @@ function notified(req) {
         active.reports[mac] ??= {};
         active.reports[mac][id] = { rcpi:d.rcpi, at:msnow() };
     } else if (req.type == 'bss-transition-response' && type(d['status-code']) == 'int') {
-        active.btm[mac] = { code:d['status-code'], at:msnow(), token:d['dialog-token'] };
+        let tok = type(d['dialog-token']) == 'int' && d['dialog-token'] >= 0 && d['dialog-token'] <= 255 ?
+            d['dialog-token'] : null;
+        active.btm[mac] = { code:d['status-code'], at:msnow(), token:tok };
     }
 }
 
@@ -128,10 +144,10 @@ function observations(bss, managed, get) {
             push(stations, { mac:lc(mac), bssid:b.bssid, reports,
                 capable:!!sta['bss-transition-management'],
                 state:sta['roam-state-machine']?.state ?? null,
-                code:reply ? tr['status-code'] : null, age:reply ? tr.age : null });
+                code:reply ? tr['status-code'] : null, age:reply ? tr.age : null, token:null });
         }
     }
-    return { available:type(clients) == 'object', radios, stations };
+    return { available:type(clients) == 'object', steering:'shadow', radios, stations };
 }
 
 // Linux bridge FDB entries are 16 bytes, with the ageing timer in
@@ -305,6 +321,7 @@ function snapshot() {
                             managed[net.ifname] = config.get('wireless', net.section, 'encryption');
                 }
                 if (active) {
+                    loadClasses();
                     data.roam = own(data.bss, managed);
                     for (let dev in managed) {
                         // Resubscribe after hostapd restarts; the object id changes.
@@ -361,11 +378,7 @@ if (active) {
     uloop.init();
     active.conn = require('ubus').connect();
     active.sub = active.conn.subscriber(notified, function(id) { active.subscribed = {}; });
-    try {
-        let hint = json(fs.readfile('/var/run/mesh-sync/neighbors.json'));
-        if (type(hint?.classes) == 'array')
-            active.classes = filter(hint.classes, c => index([115, 118, 121, 124, 125], c) >= 0);
-    } catch (e) {}
+    loadClasses();
     signal('TERM', 'default');
     let timer;
     timer = uloop.timer(1, function() {

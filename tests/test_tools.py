@@ -83,6 +83,10 @@ class WalkReport(unittest.TestCase):
             self.assertEqual((s['transitions'], s['excluded_windows']), (1, 1))
             self.assertEqual((s['suggestions'], s['moves_observed'], s['returns_within_60s'],
                               s['suggested_target_authorized'], s['btm_refused']), (1, 2, 1, 1, 1))
+            active_r = self.write(d, 'active.jsonl', json.dumps(dict(
+                seen=2, clients=[], excluded=[], history=[event(1, 'transition requested')])) + '\n')
+            act = json.loads(tool('walk_report.py', '--json', f'active={active_r}'))['active']
+            self.assertEqual(act['suggestions'], 1)
             self.assertEqual(s['excluded_frames'], {'hall': 1})
             text = tool('walk_report.py', f'usteer={a}', f'shadow={r}')
             self.assertIn('| p95 excess ms | 30 |', text)

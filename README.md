@@ -19,7 +19,7 @@ One controller for every OpenWrt access point in the house. The main router (her
 
 ## Quick start
 
-From a Linux or macOS computer with OpenSSH, in the extracted release folder (`mesh-0.7.0.zip`):
+From a Linux or macOS computer with OpenSSH, in the extracted release folder (`mesh-0.8.0.zip`):
 
 ```sh
 sh install-node.sh --controller 192.0.2.1   # the router: controller, agent, LuCI
@@ -40,13 +40,13 @@ The APKs in the bundle are unsigned development builds, installed with `--allow-
 
 ## Install from the feed
 
-The same packages are published as a signed apk feed on the [`feed` branch](https://github.com/miercolesv/mesh-cl4ude/tree/feed), for OpenWrt 25.12 (apk-tools v3). Add it once on each node, from a computer with SSH:
+The same packages are published as a signed apk feed on the [`feed` branch](https://github.com/miercolesv/mesh-openwrt/tree/feed), for OpenWrt 25.12 (apk-tools v3). Add it once on each node, from a computer with SSH:
 
 ```sh
-ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/main/tools/add-feed.sh | sh'
+ssh root@192.0.2.1 'wget -qO- https://raw.githubusercontent.com/miercolesv/mesh-openwrt/main/tools/add-feed.sh | sh'
 ```
 
-[`add-feed.sh`](tools/add-feed.sh) installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds `https://raw.githubusercontent.com/miercolesv/mesh-cl4ude/feed/packages.adb` to `/etc/apk/repositories.d/customfeeds.list` (only once, however often it runs), lets packages installed earlier from `.apk` files follow the feed, and runs `apk update`. It installs nothing. Then, on the node:
+[`add-feed.sh`](tools/add-feed.sh) installs the feed's public key as `/etc/apk/keys/mesh-feed.pem`, adds `https://raw.githubusercontent.com/miercolesv/mesh-openwrt/feed/packages.adb` to `/etc/apk/repositories.d/customfeeds.list` (only once, however often it runs), lets packages installed earlier from `.apk` files follow the feed, and runs `apk update`. It installs nothing. Then, on the node:
 
 ```sh
 apk add mesh-agent mesh-sync luci-app-mesh-ap                                   # each AP
@@ -112,7 +112,7 @@ PREFIX=$HOME/mesh-host tools/build-host-tools.sh    # libubox, uci, ucode at the
 export PATH=$HOME/mesh-host/bin:$PATH LD_LIBRARY_PATH=$HOME/mesh-host/lib UCLIB=$HOME/mesh-host/lib/ucode
 python3 -m unittest discover -s tests                # mocks only, never contacts a router
 APK=$HOME/mesh-host/bin/apk tools/build-apk.sh       # noarch APKs into dist/
-tools/bundle.sh                                      # dist/mesh-0.7.0.zip
+tools/bundle.sh                                      # dist/mesh-0.8.0.zip
 APK_DIR=dist tools/install-node.sh --controller 192.0.2.1
 ```
 

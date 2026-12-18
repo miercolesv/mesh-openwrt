@@ -75,12 +75,23 @@ function status() {
         if (s?.measured) push(surveys, { dev:m[1], age:time() - s.measured, channels:length(s.channels || []),
             neighbors:length(s.neighbors || []) });
     }
+    let survey_running = !!running(radio + 'survey.pid'), survey_error = null;
+    if (!survey_running) {
+        let slog = trim(fs.readfile(radio + 'survey.log') || '');
+        if (length(slog) && substr(slog, 0, 1) != '{') {
+            let lines = filter(split(slog, '\n'), l => length(trim(l)));
+            if (length(lines)) survey_error = substr(trim(lines[length(lines) - 1]), 0, 160);
+        }
+    }
+    let paired = false;
+    for (let l in split(fs.readfile('/etc/dropbear/authorized_keys') || '', '\n'))
+        if (match(l, /^command="\/usr\/bin\/mesh-(agent [A-Za-z0-9_]+ stream|sync receive)",/)) paired = true;
     return {
         node:{ id:cfg.id ?? null, controller:cfg.controller == '1', canary:cfg.canary ?? null,
             steering:cfg.steering == 'active' ? 'active' : 'shadow', targets },
         sync:{ revision:agent?.revision ?? null, pending:agent?.pending?.revision ?? null,
-            failed:agent?.failed ?? null, enrolled:!!agent?.epoch },
-        sections, pair, surveys, survey_running:!!running(radio + 'survey.pid'),
+            failed:agent?.failed ?? null, enrolled:!!agent?.epoch, paired },
+        sections, pair, surveys, survey_running, survey_error,
         radios:diag?.radios ?? [], services:diag?.services ?? {}, warnings:diag?.warnings ?? []
     };
 }
@@ -153,6 +164,7 @@ function survey(req) {
         !length(filter(interfaces(), i => i.dev === dev))) return { error:'invalid-interface' };
     if (running(radio + 'survey.pid')) return { error:'survey-running' };
     fs.mkdir(radio, 0755);
+    fs.unlink(radio + 'survey.log');
     system('(sh -c \'echo $$ > ' + radio + 'survey.pid; exec /usr/sbin/mesh-radio survey ' + dev +
         ' --yes\' >' + radio + 'survey.log 2>&1 </dev/null &)');
     return { state:'started' };

@@ -188,3 +188,38 @@ print(sprintf('%J', n));
             self.assertEqual(status(None)['uplink'], 'unknown')
             self.assertEqual(status(100, other=True)['uplink'], 'unmapped')
             self.assertEqual(status(2500, port='eth1')['uplink'], 'down')
+
+    def test_point_release_rates_and_dhcp_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            script = d / 'worker'
+            code = WORKER.read_text().replace('/var/run/meshmon', tmp)
+            script.write_text(code.split("let command = '/usr/bin/mesh-agent")[0] + 'consume(fs.stdin);\n')
+            events = list(map(json.loads, FIX.read_text().splitlines()))[::4]
+            for e in events:
+                e['data']['release'] = '25.12.7'
+            cmd = command(script, 'watch', 'hall', 'local')
+            del cmd[1:3]
+            subprocess.run(cmd, input=b''.join(map(frame, events)), check=True, timeout=3)
+            cache = json.loads((d / 'hall.json').read_text())
+            self.assertEqual(cache['clients'][0]['tx_kbps'], 720600)
+            leases = d / 'dhcp.leases'
+            leases.write_text(f"1700000000 {cache['clients'][0]['mac']} 192.168.1.50 pixel-phone *\n")
+            rpc_script = d / 'rpc'
+            (d / 'uci.uc').write_text(f"""return {{ cursor: () => ({{
+                foreach: function(file, kind, cb) {{
+                    if (kind == 'node') cb({{ '.name':'hall', host:'local', label:'Hall' }});
+                    if (kind == 'client') cb({{ mac:'{cache['clients'][0]['mac']}', steer:'0', prefer:'hall' }});
+                }}
+            }}) }};""")
+            rpc_script.write_text((UI / 'meshmon').read_text()
+                                  .replace('/var/run/meshmon/', str(d) + '/')
+                                  .replace('/tmp/dhcp.leases', str(leases))
+                                  .replace('return { meshmon:', 'let api = { meshmon:') +
+                                  "\nprint(sprintf('%J', api.meshmon.status.call()));")
+            args = command(rpc_script)
+            args[2] = str(d / '*.uc')
+            out = json.loads(subprocess.check_output(args))
+            cli = out['nodes'][0]['clients'][0]
+            self.assertEqual((cli['name'], cli['ip'], cli['steer'], cli['prefer']),
+                             ('pixel-phone', '192.168.1.50', False, 'hall'))

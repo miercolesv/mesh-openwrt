@@ -1,10 +1,18 @@
 #!/usr/bin/ucode
 'use strict';
-// Shadow policy only. The live reader has no steering or configuration calls.
+// Roaming policy engine (shadow observation and active steering).
+// Inspired by Deco nrd (two-stage BTM timeouts, adaptive per-client thresholds,
+// uplink/hop-aware ranking, multi-candidate BTM) and ASUS roamast (sticky-client
+// freeze, traffic/call protection, sensitivity profiles).
 const fs = require('fs');
 const run = '/var/run/meshmon/';
 const queue = '/var/run/mesh-sync/steer';
-let memory = {}, history = [], revision, lastTime;
+const PROFILES = {
+    sensitive: { samples:2, thresh:-68, gain:5, busy_bps:5000000 },
+    normal:    { samples:3, thresh:-70, gain:6, busy_bps:5000000 },
+    lazy:      { samples:5, thresh:-74, gain:8, busy_bps:2000000 }
+};
+let memory = {}, history = [], revision, lastTime, lastProfile;
 // Active mode needs meshsync.local.steering=active on the controller and on
 // each AP. Replays and samples never queue a request.
 let live = false, steering = 'shadow';
@@ -20,29 +28,36 @@ function median(a) {
     sort(v, (x,y) => x - y);
     return length(a) % 2 ? v[i] : (v[i-1] + v[i]) / 2;
 }
+function abs(x) { return x < 0 ? -x : x; }
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 function event(now, mac, kind, from, to) {
     pushLimit(history, { at:now, mac, kind, from, to }, 64);
 }
 function band(f) { return f < 3000 ? 2 : f < 5925 ? 5 : 6; }
-function pathOK(nodes, n) {
-    let seen = {};
+function pathInfo(nodes, n) {
+    let seen = {}, hops = 0, speed = null;
     while (n && !seen[n.id]) {
-        if (!n.ready || n.maintenance) return false;
-        if (n.local) return true;
-        if (!n.up || !n.parent) return false;
+        if (!n.ready || n.maintenance) return { ok:false, hops:0, speed:null };
+        if (n.local) return { ok:true, hops, speed:speed ?? (n.speed ?? null) };
+        if (!n.up || !n.parent) return { ok:false, hops:0, speed:null };
+        if (type(n.speed) == 'int' && n.speed > 0)
+            speed = speed == null || n.speed < speed ? n.speed : speed;
         seen[n.id] = true;
+        hops++;
         n = nodes[n.parent];
     }
-    return false;
+    return { ok:false, hops:0, speed:null };
 }
 function fresh(n, now, max) {
     return n && now >= n && now - n <= max;
 }
 function collect() {
-    let now = clock(true)[0], nodes = {};
+    let now = clock(true)[0], nodes = {}, rules = {};
     let d = read('/etc/mesh-sync/desired.json');
     let c = require('uci').cursor();
     steering = c.get('meshsync', 'local', 'steering') === 'active' ? 'active' : 'shadow';
+    let pname = c.get('meshsync', 'local', 'roam_profile');
+    let profile = PROFILES[pname] ? pname : 'normal';
     c.foreach('meshmon','node',function(cfg) {
         let id = cfg['.name'];
         if (!match(id, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ||
@@ -58,48 +73,148 @@ function collect() {
         }
         if (!port && (!cfg.port || cfg.port === 'wan') && match(s?.board || '', /^cudy,m3000(-|$)/) &&
             length(active) == 1 && match(active[0].dev, /^eth[01]$/)) port = active[0];
-        nodes[id] = { id, ready, parent:cfg.parent, local:cfg.host === 'local',
+        let isLocal = cfg.host === 'local';
+        nodes[id] = { id, ready, parent:cfg.parent, local:isLocal,
             maintenance:cfg.roam_disabled == '1', up:port?.carrier === true,
+            speed:isLocal ? 10000 : (port?.carrier === true && type(port.speed_mbps) == 'int' ? port.speed_mbps : null),
             seen:s?.seen, seq:s?.roam?.seq, available:s?.roam?.available,
             radios:ready ? s.roam.radios : [] };
     });
-    return { now, nodes, revision:d?.revision };
+    c.foreach('meshmon', 'client', function(cfg) {
+        let mac = lc(cfg.mac || '');
+        if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return;
+        let pref = cfg.prefer && match(cfg.prefer, /^[a-zA-Z0-9][a-zA-Z0-9_]{0,31}$/) ? cfg.prefer : null;
+        rules[mac] = { steer:cfg.steer != '0', prefer:pref };
+    });
+    let steers = [];
+    if (live && steering === 'active') {
+        let log = read('/var/run/mesh-sync/steer-log');
+        for (let x in (type(log?.items) == 'array' ? log.items : []))
+            if (x?.revision === d?.revision && type(x.at) == 'int' && now - x.at >= 0 && now - x.at <= 15)
+                push(steers, x);
+    }
+    return { now, nodes, revision:d?.revision, profile, rules, steers };
 }
 
 // Hand one transition to the mesh-sync controller, which owns the SSH keys.
 // A queued request that has not been taken within three seconds is dropped.
-function request(now, mac, src, dst, from, to) {
+function request(now, mac, src, dst, from, to, cands, fallback) {
     let old;
     try { old = json(fs.readfile(queue)); } catch (e) {}
     if (old && now - old.at <= 3) return;
-    let body = sprintf('%J', { at:now, revision, mac, src, dst, from, to });
+    let payload = { at:now, revision, mac, src, dst, from, to };
+    if (type(cands) == 'array' && length(cands) > 1) payload.candidates = slice(cands, 0, 3);
+    if (fallback) payload.fallback = true;
+    let body = sprintf('%J', payload);
     if (fs.writefile(queue + '.tmp', body) == length(body)) fs.rename(queue + '.tmp', queue);
 }
 
-function station(now, mac, r, c, radios) {
+// Deco-inspired adaptive tightening + ASUS sticky-client freeze on failed steer.
+function recordFailure(m, now, rssi, prof) {
+    let wait = [60, 120, 240, 300][m.refusals];
+    if (m.refusals < 3) m.refusals++;
+    m.backoff = now + wait;
+    m.thresh = clamp(m.thresh - 1, prof.thresh - 10, prof.thresh + 2);
+    m.minGain = clamp(m.minGain + 1, 4, 15);
+    m.attempts++;
+    if (m.attempts >= 3 && rssi != null && m.prevRssi != null && abs(rssi - m.prevRssi) < 3) {
+        m.freezeUntil = now + 300;
+        m.freezeRssi = rssi;
+    }
+    if (rssi != null) m.prevRssi = rssi;
+}
+function recordSuccess(m, prof) {
+    m.refusals = 0;
+    m.attempts = 0;
+    m.freezeUntil = 0;
+    m.thresh = clamp(m.thresh + 1, prof.thresh - 10, prof.thresh + 2);
+    m.minGain = clamp(m.minGain - 1, 4, 15);
+}
+
+// Required gain adjustment from wired uplink speed and hop depth.
+function pairReqGain(baseGain, srcNode, dstNode, prefer) {
+    if (prefer === dstNode.id) return 0;
+    let req = baseGain;
+    if (type(dstNode.speed) == 'int' && type(srcNode.speed) == 'int') {
+        if (dstNode.speed < 1000 && srcNode.speed >= 1000) req += 6;
+        else if (srcNode.speed < 1000 && dstNode.speed >= 1000) req = clamp(req - 2, 4, 15);
+    }
+    if (type(dstNode.hops) == 'int' && type(srcNode.hops) == 'int') {
+        if (dstNode.hops < srcNode.hops &&
+            (dstNode.speed == null || srcNode.speed == null || dstNode.speed >= srcNode.speed))
+            req = clamp(req - 1, 4, 15);
+        else if (dstNode.hops > srcNode.hops && dstNode.hops >= 2)
+            req += 1;
+    }
+    return req;
+}
+
+function station(now, mac, r, c, radios, prof, rule) {
     let m = memory[mac], obs = c.obs;
-    if (!m || now - m.at > 60) m = memory[mac] = { cooldown:0, backoff:0, refusals:0 };
+    if (!m || now - m.at > 600) {
+        m = memory[mac] = { cooldown:0, backoff:0, refusals:0, attempts:0, freezeUntil:0,
+            freezeRssi:null, prevRssi:null, thresh:prof.thresh, minGain:prof.gain };
+    } else if (now - m.at > 60) {
+        // Brief absence resets transient sampling while preserving adaptive state.
+        m.id = null;
+        m.signal = [];
+        m.weak = m.loaded = 0;
+        m.pairs = {};
+        m.seq = null;
+        m.tx = m.rx = null;
+        m.last = null;
+        m.pending = null;
+        m.accepted = null;
+        m.roamCheck = null;
+    }
     let moved = m.id && m.id !== r.bssid;
     if (moved) {
-        let kind = m.previous == r.bssid && now - m.moveAt <= 60 ? 'returned within 60s' : 'association changed';
-        if (m.pending && now - m.pending.at <= 10)
-            kind = m.pending.to === r.bssid ? 'suggested target authorized' : 'different target authorized';
+        let returned = m.previous == r.bssid && now - m.moveAt <= 60;
+        let kind = returned ? 'returned within 60s' : 'association changed';
+        if (m.pending && now - m.pending.at <= 10) {
+            let hit = m.pending.to === r.bssid ||
+                (type(m.pending.candidates) == 'array' && index(m.pending.candidates, r.bssid) >= 0);
+            kind = hit ? 'suggested target authorized' : 'different target authorized';
+            m.roamCheck = hit && !returned ? { at:now } : null;
+        } else {
+            m.roamCheck = null;
+        }
         event(now, mac, kind, m.node, r.node.id);
         m.previous = m.id;
         m.moveAt = now;
         m.cooldown = now + 30;
-        m.refusals = 0;
-        m.backoff = 0;
+        if (returned) {
+            recordFailure(m, now, c.signal, prof);
+        } else {
+            m.refusals = 0;
+            m.backoff = 0;
+            m.attempts = 0;
+            m.freezeUntil = 0;
+        }
         m.pending = null;
         m.response = null;
+        m.responseToken = null;
         m.accepted = null;
+    } else if (m.roamCheck && now - m.roamCheck.at >= 60) {
+        // Client stayed on the suggested AP past the ping-pong window.
+        recordSuccess(m, prof);
+        m.roamCheck = null;
+    }
+    if (m.pending && live && steering === 'active' && m.pending.token != null &&
+        !m.pending.responded && now - m.pending.at > 5) {
+        event(now, mac, 'BTM no response', m.node, m.pending.node);
+        m.pending.responded = true;
     }
     if (m.pending && now - m.pending.at > 10) {
         event(now, mac, 'no move observed', m.node, m.pending.node);
+        if (live && steering === 'active') recordFailure(m, now, c.signal, prof);
         m.pending = null;
     }
     if (m.accepted && now - m.accepted > 10) {
-        if (!moved && now - m.at <= 12) event(now, mac, 'accepted without observed move', m.node, null);
+        if (!moved && now - m.at <= 12) {
+            event(now, mac, 'accepted without observed move', m.node, null);
+            recordFailure(m, now, c.signal, prof);
+        }
         m.accepted = null;
     }
     if (!m.id || moved || now - m.at > 12 || r.node.seq < m.seq || r.freq !== m.freq) {
@@ -138,83 +253,151 @@ function station(now, mac, r, c, radios) {
     m.rx = c.rx;
     if (c.signal != null) pushLimit(m.signal, c.signal, 5);
     else m.signal = [];
-    m.weak = c.signal != null && c.signal < -70 ? m.weak + 1 : 0;
+    m.weak = c.signal != null && c.signal < m.thresh ? m.weak + 1 : 0;
     m.loaded = r.busy != null && r.busy >= 80 && traffic > 0 ? m.loaded + 1 : 0;
     let row = m.last = { mac, source:m.node, frequency:r.freq, signal:length(m.signal) ? median(m.signal) : null,
-        baseline:obs?.state, capable:obs?.capable, reason:'stable', to:null, target:null, gain:null };
-    // Responses lack dialog tokens and targets. Treat them as observations only.
+        baseline:obs?.state, capable:obs?.capable, reason:'stable', to:null, target:null, gain:null,
+        thresh:m.thresh, min_gain:m.minGain, fallback:false };
+    // Correlate BTM responses. Active mode includes dialog tokens; shadow usteer omits them.
     if (obs?.code != null && obs.age <= 10000) {
-        let stamp = m.seq - obs.age;
-        if (m.response == null || stamp > m.response + 1000) {
-            m.response = stamp;
-            if (obs.code == 0) {
-                m.accepted = now - int(obs.age/1000);
-                event(now, mac, 'BTM accepted', m.node, null);
-            } else {
-                let wait = [60,120,240,300][m.refusals];
-                if (m.refusals < 3) m.refusals++;
-                m.backoff = now + wait;
-                event(now, mac, 'BTM refused (' + obs.code + ')', m.node, null);
+        let tokenMatch = obs.token == null || m.pending?.token == null || obs.token === m.pending.token;
+        if (tokenMatch) {
+            let stamp = m.seq - obs.age;
+            let isNew = m.response == null || stamp > m.response + 1000 ||
+                (obs.token != null && obs.token !== m.responseToken);
+            if (isNew) {
+                m.response = stamp;
+                m.responseToken = obs.token ?? null;
+                if (obs.code == 0) {
+                    if (m.pending) m.pending.responded = true;
+                    m.accepted = now - int(obs.age/1000);
+                    event(now, mac, 'BTM accepted', m.node, m.pending?.node ?? null);
+                } else {
+                    m.pending = null;
+                    recordFailure(m, now, c.signal, prof);
+                    event(now, mac, 'BTM refused (' + obs.code + ')', m.node, null);
+                }
             }
         }
+    }
+    if (rule?.steer === false) {
+        row.reason = 'steering disabled';
+        return row;
+    }
+    let wantPrefer = rule?.prefer && m.node !== rule.prefer;
+    if (rule?.prefer === m.node && (c.signal == null || c.signal > -82)) {
+        row.reason = 'preferred AP';
+        return row;
     }
     let reports = {};
     for (let a in (obs?.reports || [])) {
         if (a.age + (now-r.node.seen)*1000 > 10000) continue;
         if (!reports[a.bssid] || a.age < reports[a.bssid].age) reports[a.bssid] = a;
     }
-    let src = reports[r.bssid], best, next = {};
+    let src = reports[r.bssid], cands = [], fallbacks = [], next = {};
+    let critical = band(r.freq) == 5 && c.signal != null && c.signal <= -80;
     for (let id, a in reports) {
         let t = radios[id];
-        if (!src || !t || t.node.id === m.node || band(t.freq) != band(r.freq) ||
-            (src.age - a.age > 5000 || a.age - src.age > 5000)) continue;
+        if (!src || !t || id === r.bssid || (src.age - a.age > 5000 || a.age - src.age > 5000)) continue;
+        let sameBand = band(t.freq) == band(r.freq);
+        let isFallback = !sameBand && critical && band(t.freq) == 2;
+        if (sameBand && t.node.id === m.node) continue;
+        if (!sameBand && !isFallback) continue;
         let pair = m.pairs[id] || { gains:[], streak:0 };
         let s1 = m.seq - src.age, s2 = m.seq - a.age;
         next[id] = pair;
-        if (pair.s1 != null && (s1 <= pair.s1 + 1000 || s2 <= pair.s2 + 1000)) continue;
-        if (pair.s1 != null && (s1 - pair.s1 > 12000 || s2 - pair.s2 > 12000 || pair.freq != t.freq)) {
-            pair.gains = [];
-            pair.streak = 0;
+        if (pair.s1 == null || (s1 > pair.s1 + 1000 && s2 > pair.s2 + 1000)) {
+            if (pair.s1 != null && (s1 - pair.s1 > 12000 || s2 - pair.s2 > 12000 || pair.freq != t.freq)) {
+                pair.gains = [];
+                pair.streak = 0;
+            }
+            pair.s1 = s1;
+            pair.s2 = s2;
+            pair.freq = t.freq;
+            let gain = (a.rcpi - src.rcpi) / 2.0;
+            pushLimit(pair.gains, gain, 5);
+            let improvement = median(pair.gains);
+            let req = isFallback ? m.minGain + 4 : pairReqGain(m.minGain, r.node, t.node, rule?.prefer);
+            let ok = gain >= req && improvement >= req;
+            if (isFallback && a.rcpi < 80) ok = false;
+            if (rule?.prefer === t.node.id && a.rcpi < 76) ok = false;
+            pair.streak = ok ? pair.streak + 1 : 0;
+            pair.req = req;
+            pair.improvement = improvement;
         }
-        pair.s1 = s1;
-        pair.s2 = s2;
-        pair.freq = t.freq;
-        let gain = (a.rcpi - src.rcpi) / 2.0;
-        pushLimit(pair.gains, gain, 5);
-        let improvement = median(pair.gains);
-        pair.streak = gain >= 6 && improvement >= 6 ? pair.streak + 1 : 0;
+        if (!length(pair.gains)) continue;
+        let improvement = pair.improvement ?? median(pair.gains);
+        let req = pair.req ?? (isFallback ? m.minGain + 4 : pairReqGain(m.minGain, r.node, t.node, rule?.prefer));
         let busy = t.busy ?? 101;
-        if (m.weak < 3 && m.loaded >= 3 && busy >= r.busy) continue;
-        if (!best || (pair.streak >= 3 && best.streak < 3) ||
-            ((pair.streak >= 3) == (best.streak >= 3) &&
-            (improvement > best.gain || (improvement == best.gain && busy < best.busy))))
-            best = { id, node:t.node.id, gain:improvement, busy, streak:pair.streak };
+        if (!wantPrefer && m.weak < prof.samples && m.loaded >= prof.samples && busy >= r.busy) continue;
+        let entry = { id, node:t.node.id, gain:improvement, reqGain:req,
+            score:improvement - (req - m.minGain), speed:t.node.speed ?? 1000,
+            busy, streak:pair.streak, fallback:isFallback, preferred:rule?.prefer === t.node.id };
+        push(isFallback ? fallbacks : cands, entry);
     }
     m.pairs = next;
+    function rank(a, b) {
+        if (a.preferred != b.preferred) return a.preferred ? -1 : 1;
+        let qa = a.streak >= prof.samples ? 1 : 0, qb = b.streak >= prof.samples ? 1 : 0;
+        if (qa != qb) return qb - qa;
+        if (a.score != b.score) return b.score - a.score;
+        if (a.speed != b.speed) return b.speed - a.speed;
+        return a.busy - b.busy;
+    }
+    sort(cands, rank);
+    sort(fallbacks, rank);
+    let best = cands[0];
+    let usingFallback = false;
+    if ((!best || best.gain < best.reqGain || best.streak < prof.samples) &&
+        critical && m.weak >= prof.samples && length(fallbacks) &&
+        fallbacks[0].gain >= fallbacks[0].reqGain && fallbacks[0].streak >= prof.samples) {
+        best = fallbacks[0];
+        usingFallback = true;
+    }
     if (now < m.cooldown) row.reason = 'move cooldown';
     else if (now < m.backoff) row.reason = 'refusal backoff';
-    else if (m.weak < 3 && m.loaded < 3) row.reason = c.signal == null ? 'missing RSSI' :
-        (m.weak || m.loaded ? 'sampling' : 'stable');
-    else if (!obs) row.reason = 'no usteer data';
+    else if (now < m.freezeUntil) {
+        if (c.signal != null && m.freezeRssi != null && abs(c.signal - m.freezeRssi) >= 3) {
+            m.freezeUntil = 0;
+            m.attempts = 0;
+        } else {
+            row.reason = 'sticky client freeze';
+            return row;
+        }
+    }
+    if (row.reason != 'stable') return row;
+    if (!wantPrefer && m.weak < prof.samples && m.loaded < prof.samples)
+        row.reason = c.signal == null ? 'missing RSSI' : (m.weak || m.loaded ? 'sampling' : 'stable');
+    else if (!obs) row.reason = steering === 'active' ? 'no AP measurements' : 'no usteer data';
     else if (!obs.capable) row.reason = 'BTM unavailable';
     else if (!best) row.reason = 'need fresh paired reports';
     else {
         row.to = best.node;
         row.target = best.id;
         row.gain = best.gain;
-        if (best.gain < 6) row.reason = 'gain below 6 dB';
-        else if (best.streak < 3) row.reason = 'confirming gain';
-        else if (traffic == null || (traffic >= 5000000 && best.gain < 12))
+        row.min_gain = best.reqGain;
+        row.fallback = usingFallback;
+        let emergency = c.signal != null && c.signal <= -80;
+        if (best.gain < best.reqGain) row.reason = 'gain below ' + best.reqGain + ' dB';
+        else if (best.streak < prof.samples) row.reason = 'confirming gain';
+        else if (!emergency && (traffic == null || (traffic >= prof.busy_bps && best.gain < 12)))
             row.reason = traffic == null ? 'unknown traffic' : 'busy transfer';
         else {
             row.reason = 'would suggest';
             if (!m.pending && (m.suggested !== best.id || now - m.suggestAt >= 30)) {
+                let pool = usingFallback ? fallbacks : cands;
+                let qualifying = filter(pool, x => x.streak >= prof.samples && x.gain >= x.reqGain);
+                let targets = map(slice(qualifying, 0, 3), x => ({ dst:x.id, to:x.node }));
+                let bssids = map(targets, x => x.dst);
                 event(now, mac, live && steering === 'active' ? 'transition requested' : row.reason,
                     m.node, best.node);
-                m.pending = { at:now, to:best.id, node:best.node };
+                m.pending = { at:now, from:m.node, to:best.id, node:best.node, candidates:bssids,
+                    token:null, responded:false };
                 m.suggested = best.id;
                 m.suggestAt = now;
-                if (live && steering === 'active') request(now, mac, r.bssid, best.id, m.node, best.node);
+                if (c.signal != null && m.prevRssi == null) m.prevRssi = c.signal;
+                if (live && steering === 'active')
+                    request(now, mac, r.bssid, best.id, m.node, best.node, targets, usingFallback);
             }
         }
     }
@@ -265,25 +448,39 @@ function correlate(frame, radios, counts) {
 
 function evaluate(frame) {
     let now = frame.now, nodes = frame.nodes;
-    if (revision !== frame.revision || now < lastTime) {
+    let pname = PROFILES[frame.profile] ? frame.profile : 'normal';
+    let prof = PROFILES[pname];
+    if (revision !== frame.revision || now < lastTime || (lastProfile && lastProfile !== pname)) {
         dialogs = {};
         memory = {};
         history = [];
         revision = frame.revision;
     }
     lastTime = now;
+    lastProfile = pname;
+    // Correlate live steer-log submissions with pending requests to capture dialog tokens.
+    for (let x in (frame.steers || [])) {
+        let m = memory[x?.mac];
+        if (!m?.pending || m.pending.token != null) continue;
+        if (x.from !== m.pending.from || x.to !== m.pending.node ||
+            x.at < m.pending.at - 1 || x.at > m.pending.at + 5) continue;
+        if (x.state === 'submitted' && type(x.token) == 'int') m.pending.token = x.token;
+        else if (x.state !== 'submitted') m.pending = null;
+    }
     let radios = {}, counts = {}, clients = [], sources = [], excluded = [];
     for (let id, n in nodes) {
-        if (!pathOK(nodes, n)) { push(excluded, id); continue; }
+        let info = pathInfo(nodes, n);
+        if (!info.ok) { push(excluded, id); continue; }
+        let enriched = { ...n, hops:info.hops, speed:info.speed };
         if (n.available) push(sources, id);
         for (let b in n.radios) {
             if (exists(radios, b.bssid)) radios[b.bssid] = null;
-            else radios[b.bssid] = { ...b, node:n };
+            else radios[b.bssid] = { ...b, node:enriched };
             for (let c in b.clients) counts[c.mac] = (counts[c.mac] || 0) + 1;
         }
     }
     for (let mac, m in memory) {
-        if (now - m.at > 60) delete memory[mac];
+        if (now - m.at > 600) delete memory[mac];
         else if (counts[mac] != 1) {
             // A gap or overlapping associations interrupt the evidence streak.
             m.pairs = {};
@@ -293,16 +490,17 @@ function evaluate(frame) {
             m.tx = m.rx = null;
         }
     }
+    let rules = frame.rules || {};
     for (let id, r in radios) {
         if (!r) continue;
         for (let c in r.clients) {
             if (counts[c.mac] != 1) continue;
             if (length(clients) < 256 && (memory[c.mac] || length(keys(memory)) < 512))
-                push(clients, station(now, c.mac, r, c, radios));
+                push(clients, station(now, c.mac, r, c, radios, prof, rules[c.mac]));
         }
     }
     if (frame.events || length(keys(dialogs))) correlate(frame, radios, counts);
-    return { seen:now, revision, mode:steering, clients, sources, excluded, history };
+    return { seen:now, revision, mode:steering, profile:pname, clients, sources, excluded, history };
 }
 
 if (ARGV[0] == 'replay') {

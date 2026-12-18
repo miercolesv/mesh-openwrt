@@ -108,7 +108,11 @@ function validate(e) {
     }
     if (e.v === 2 || (e.v >= 3 && d.roam !== null)) {
         let r = d.roam, radios = {}, stations = {};
-        shape(r, 'available radios stations');
+        check(type(r) == 'object', 'object');
+        let rkeys = length(keys(r));
+        check((rkeys == 3 && !exists(r, 'steering')) || (rkeys == 4 && exists(r, 'steering')), 'field count');
+        for (let k in ['available', 'radios', 'stations']) check(exists(r, k), k);
+        if (exists(r, 'steering')) check(r.steering === 'active' || r.steering === 'shadow', 'steering');
         check(type(r.available) == 'bool', 'usteer');
         list(r.radios, 32);
         list(r.stations, 64);
@@ -120,7 +124,10 @@ function validate(e) {
             name(b.encryption, /^[a-z0-9+_-]{1,32}$/);
         }
         for (let s in r.stations) {
-            shape(s, 'mac bssid reports capable state code age');
+            check(type(s) == 'object', 'object');
+            let skeys = length(keys(s));
+            check((skeys == 7 && !exists(s, 'token')) || (skeys == 8 && exists(s, 'token')), 'field count');
+            for (let k in ['mac', 'bssid', 'reports', 'capable', 'state', 'code', 'age']) check(exists(s, k), k);
             name(s.mac, MAC);
             name(s.bssid, MAC);
             check(radios[s.bssid] && type(s.capable) == 'bool', 'observation');
@@ -129,6 +136,10 @@ function validate(e) {
             optional(s.code, 0, 255, 'response');
             optional(s.age, 1, 15000, 'age');
             check((s.code == null) == (s.age == null), 'response age');
+            if (exists(s, 'token')) {
+                optional(s.token, 0, 255, 'token');
+                if (s.code == null) check(s.token == null, 'response token');
+            }
             list(s.reports, 16);
             for (let m in s.reports) {
                 shape(m, 'bssid age rcpi');
@@ -212,11 +223,11 @@ function reduce(e) {
 const watch = ARGV[0] === 'watch';
 const id = ARGV[1], host = ARGV[2];
 let history = [], lastBoot, accepted = 0;
-// The v1 agent passes through hostapd rates. OpenWrt 25.12.6
+// The v1 agent passes through hostapd rates. OpenWrt 25.12
 // multiplies the driver's kbit/s values by 100 in hostapd ubus.c.
 function kbps(raw, release) {
     if (raw == null) return null;
-    return release === '25.12.6' ? int(raw / 100) : raw;
+    return type(release) == 'string' && match(release, /^25\.12\./) ? int(raw / 100) : raw;
 }
 
 function roaming(e, result) {
@@ -241,7 +252,7 @@ function roaming(e, result) {
         }
         push(radios, { bssid:b.bssid, freq:b.frequency_mhz, busy:result.radios[i].busy_pct, clients });
     }
-    return { revision:desired.revision, available:r.available, seq:e.seq, radios };
+    return { revision:desired.revision, available:r.available, steering:r.steering ?? null, seq:e.seq, radios };
 }
 
 function publish(e, result) {
@@ -279,7 +290,7 @@ function publish(e, result) {
     if (length(history) > 30) shift(history);
     let path = '/var/run/meshmon/' + id + '.json';
     let body = sprintf('%J', { seen:clock(true)[0], board:e.data.board,
-        release:e.data.release, bridge:e.data.bridge, rf:e.data.rf ?? null, clients, history, radios, weak, roam:roaming(e, result),
+        release:e.data.release, steering:e.data.roam?.steering ?? null, bridge:e.data.bridge, rf:e.data.rf ?? null, clients, history, radios, weak, roam:roaming(e, result),
         warnings:result.warnings, links:result.links });
     check(fs.writefile(path + '.tmp', body) == length(body) &&
         fs.rename(path + '.tmp', path), 'cache write');
