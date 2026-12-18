@@ -105,8 +105,8 @@ return view.extend({
             actions.append(button('Cancel', 'neutral', () => ui.hideModal()), ' ',
                 button('Save', 'apply', async () => {
                     try {
-                        const r = await editNode(n.id, lbl.value, par ? par.value : null, prt ? prt.value : null,
-                            spd ? spd.value : null, maint.checked, can ? can.checked : null);
+                        const r = await editNode(n.id, lbl.value, par ? par.value : undefined, prt ? prt.value : undefined,
+                            spd ? spd.value : undefined, maint.checked, can ? can.checked : undefined);
                         if (r?.error) throw Error(r.error);
                         ui.hideModal();
                         notify('Updated ' + n.id + '.');

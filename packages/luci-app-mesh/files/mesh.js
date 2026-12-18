@@ -418,7 +418,7 @@ return view.extend({
                                 apply.onclick = async () => {
                                     apply.disabled = true;
                                     try {
-                                        const r = await editNode(item.id, null, o.parent, o.port || '', null, null, null);
+                                        const r = await editNode(item.id, undefined, o.parent, o.port || '', undefined, undefined, undefined);
                                         if (r?.error) throw Error(r.error);
                                         ui.addNotification(null, el('p', '', 'Updated saved wiring for ' + item.label + '.'), 'info');
                                         refresh();

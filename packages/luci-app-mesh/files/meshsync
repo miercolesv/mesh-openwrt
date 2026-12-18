@@ -257,7 +257,7 @@ return { meshsync: {
     setup: { call:setup },
     submit: { args:{ action:'', payload:'' }, call:submit },
     result: { args:{ id:'' }, call:result },
-    edit_node: { args:{ id:'', label:null, parent:null, port:null, min_mbps:null, roam_disabled:null, canary:null }, call:edit_node },
+    edit_node: { args:{ id:'', label:'', parent:'', port:'', min_mbps:'', roam_disabled:false, canary:false }, call:edit_node },
     client_rule: { args:{ mac:'', name:'', steer:true, prefer:'' }, call:client_rule },
     set_roam: { args:{ profile:'' }, call:set_roam },
     reconnect: { call:reconnect }

@@ -836,8 +836,9 @@ function distribute(d, list) {
         if (r.state !== 'listed' || type(r.reports) != 'array') continue;
         push(reached, peer);
         for (let n in slice(r.reports, 0, 8))
-            if (valid(n?.bssid, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) && valid(n.report, /^[0-9a-fA-F]{26,510}$/) &&
-                type(n.freq) == 'int' && length(all) < 24)
+            if (valid(n?.bssid, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) &&
+                valid(n.report, /^[0-9a-fA-F]+$/) && length(n.report) >= 26 && length(n.report) <= 510 &&
+                length(n.report) % 2 == 0 && type(n.freq) == 'int' && length(all) < 24)
                 push(all, { bssid:n.bssid, report:n.report, freq:n.freq });
     }
     let digest = encode(all), sent = read(run + 'neighbors-sent');
