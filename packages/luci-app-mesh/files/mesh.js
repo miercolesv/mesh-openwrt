@@ -274,8 +274,33 @@ function openRadioModal(node, info, preChannel, onDone) {
 
     const cSel = el('select', 'cbi-input-select');
     cSel.id = 'mesh-radio-channel';
+    const txSel = el('select', 'cbi-input-select');
+    txSel.id = 'mesh-radio-txpower';
+    const countryInput = el('input', 'cbi-input-text');
+    countryInput.id = 'mesh-radio-country';
+    countryInput.maxLength = 2;
+    countryInput.placeholder = 'Auto (e.g. US, DE, PA, 00)';
+    const origCountry = info.country || '';
+    countryInput.value = origCountry;
     const note = el('p', 'alert-message warning');
     note.style.display = 'none';
+
+    function syncTxPower(wanted) {
+        const countryChanged = countryInput.value.trim().toUpperCase() !== origCountry;
+        const limit = (countryChanged || !info.max_txpower) ? 30 : Math.min(30, Math.max(info.max_txpower, info.txpower || 0));
+        txSel.replaceChildren();
+        const autoOpt = el('option', '', (!countryChanged && info.max_txpower != null)
+            ? 'Auto (driver max ' + info.max_txpower + ' dBm)' : 'Auto (driver default)');
+        autoOpt.value = 'auto';
+        txSel.append(autoOpt);
+        for (let p = 0; p <= limit; p++) {
+            const o = el('option', '', p + ' dBm (' + Math.round(Math.pow(10, p / 10)) + ' mW)');
+            o.value = String(p);
+            txSel.append(o);
+        }
+        const pick = wanted != null ? String(wanted) : txSel.value;
+        txSel.value = [...txSel.options].some(o => o.value === pick) ? pick : 'auto';
+    }
 
     function syncChannels(wanted) {
         const w = Number(wSel.value);
@@ -295,9 +320,13 @@ function openRadioModal(node, info, preChannel, onDone) {
         updateNote();
     }
     function updateNote() {
-        const opt = cSel.selectedOptions[0];
-        if (opt?.dataset?.dfs === '1') {
-            note.textContent = 'DFS channel: 5 GHz will pause ~60s for radar check before clients reconnect.';
+        const msgs = [];
+        if (cSel.selectedOptions[0]?.dataset?.dfs === '1')
+            msgs.push('DFS channel: 5 GHz will pause ~60s for radar check before clients reconnect.');
+        if (countryInput.value.trim().toUpperCase() !== origCountry)
+            msgs.push('Changing country updates allowed channels and TX power limits after Apply. Use Auto channel if the current channel is not allowed in the new country.');
+        if (msgs.length) {
+            note.textContent = msgs.join(' ');
             note.style.display = '';
         } else {
             note.style.display = 'none';
@@ -305,6 +334,8 @@ function openRadioModal(node, info, preChannel, onDone) {
     }
     wSel.onchange = () => syncChannels(cSel.value);
     cSel.onchange = updateNote;
+    countryInput.oninput = () => { syncTxPower(txSel.value); updateNote(); };
+    syncTxPower(info.txpower != null ? String(info.txpower) : 'auto');
     syncChannels(preChannel != null ? String(preChannel) : (info.channel || 'auto'));
 
     const row = (labelText, field) => {
@@ -314,27 +345,37 @@ function openRadioModal(node, info, preChannel, onDone) {
         return d;
     };
     const meta = [info.radio, info.band === '2g' ? '2.4 GHz' : '5 GHz',
+        info.live_txpower != null ? 'live ' + info.live_txpower + ' dBm' : null,
         info.country ? 'country ' + info.country : null,
         info.status ? 'status: ' + info.status : null].filter(Boolean).join(' · ');
-    const statusP = el('p', '', 'Changing channel or width briefly interrupts clients on this radio. If hostapd fails to start, the AP rolls back automatically.');
+    const statusP = el('p', '', 'Changing channel, width, TX power, or country briefly interrupts clients on this radio. If hostapd fails to start, the AP rolls back automatically.');
     const save = el('button', 'btn cbi-button cbi-button-action', 'Apply');
     const cancel = el('button', 'btn cbi-button', 'Cancel');
     cancel.onclick = ui.hideModal;
     save.onclick = async () => {
+        const countryVal = countryInput.value.trim().toUpperCase();
+        if (countryVal && !/^([A-Z]{2}|00)$/.test(countryVal)) {
+            ui.addNotification(null, el('p', '', 'Country must be a 2-letter code (e.g. US, DE, PA), 00, or blank for default.'), 'danger');
+            return;
+        }
         save.disabled = cancel.disabled = true;
         save.textContent = 'Applying…';
         try {
             const htmode = family + wSel.value;
-            const res = await runSync('radio-set', {
-                id:node.id, radio:info.radio, channel:cSel.value, htmode
-            });
+            const payload = { id:node.id, radio:info.radio, channel:cSel.value, htmode, txpower:txSel.value };
+            if (countryVal !== origCountry) payload.country = countryVal || 'auto';
+            const res = await runSync('radio-set', payload);
+            const extra = [
+                txSel.value === 'auto' ? 'TX auto' : txSel.value + ' dBm',
+                countryVal || 'country auto'
+            ].join(' · ');
             ui.hideModal();
             if (res.state === 'applied')
-                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': applied ch ' + cSel.value + ' (' + htmode + ').'), 'info');
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': applied ch ' + cSel.value + ' (' + htmode + ') · ' + extra + '.'), 'info');
             else if (res.state === 'dfs-cac')
-                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': DFS radar check started on ch ' + cSel.value + ' (' + htmode + ', ~60s).'), 'info');
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': DFS radar check started on ch ' + cSel.value + ' (' + htmode + ', ~60s) · ' + extra + '.'), 'info');
             else if (res.state === 'unchanged')
-                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': already on ch ' + cSel.value + ' (' + htmode + ').'), 'info');
+                ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': already on ch ' + cSel.value + ' (' + htmode + ') · ' + extra + '.'), 'info');
             else if (res.state === 'rolled-back')
                 ui.addNotification(null, el('p', '', node.label + ' ' + info.radio + ': rolled back (' + (res.why || 'failed to start') + ').'), 'danger');
             else
@@ -352,6 +393,8 @@ function openRadioModal(node, info, preChannel, onDone) {
         el('p', '', meta),
         row('Width (MHz)', wSel),
         row('Channel', cSel),
+        row('TX power', txSel),
+        row('Country', countryInput),
         note,
         statusP,
         actions
@@ -419,7 +462,7 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
         }
     }
     const headerBar = el('p', '');
-    headerBar.append(el('span', '', 'Manage per-AP channel and bandwidth (MHz) centrally, or compare surveys below. '));
+    headerBar.append(el('span', '', 'Manage per-AP channel, bandwidth (MHz), TX power, and country centrally, or compare surveys below. '));
     const refBtn = el('button', 'cbi-button cbi-button-neutral', 'Refresh radios');
     refBtn.type = 'button';
     refBtn.onclick = async () => {
@@ -441,7 +484,7 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
 
     box.append(el('h3', '', 'Radio advice & channels'),
         headerBar,
-        table(['AP','Radio','Channel','Busy','Overlap',''], rows.map(({node,radio,cfg,band}) => {
+        table(['AP','Radio','Channel','TX / Country','Busy','Overlap',''], rows.map(({node,radio,cfg,band}) => {
             const peers = radio ? rows.filter(p => p.radio && p.node.id !== node.id &&
                 p.radio.frequency_mhz === radio.frequency_mhz) : [];
             const radioCell = radio
@@ -454,10 +497,15 @@ function advice(box, nodes, survey, setSurvey, onRefresh) {
             } else {
                 chText = (cfg.channel || '—') + (cfg.htmode ? ' · ' + cfg.htmode : '');
             }
+            const txText = cfg
+                ? (cfg.txpower != null ? cfg.txpower + ' dBm'
+                    : (cfg.live_txpower != null ? 'auto (' + cfg.live_txpower + ' dBm)' : 'auto'))
+                : null;
+            const txCountry = [txText, cfg?.country].filter(Boolean).join(' · ') || '—';
             const btn = el('button', 'cbi-button cbi-button-action', 'Edit');
             btn.type = 'button';
             btn.onclick = () => editRadio(node, { radio:cfg?.radio, dev:radio?.dev || cfg?.dev, band }, null, btn, onRefresh);
-            return [node.label, radioCell, chText, radio ? display(radio.busy_pct, '%') : '—',
+            return [node.label, radioCell, chText, txCountry, radio ? display(radio.busy_pct, '%') : '—',
                 peers.map(p => p.node.label).join(', ') || '—', btn];
         })));
     // Surveys run by an operator with mesh-radio on the AP and streamed by its agent.

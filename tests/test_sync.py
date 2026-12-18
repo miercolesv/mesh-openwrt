@@ -787,13 +787,57 @@ class RadioControl(Sync):
         self.assertEqual(out['state'], 'radios')
         self.assertEqual(out['nodes']['hall']['radios'][0]['htmode'], 'HE80')
         self.assertEqual(out['nodes']['hall']['radios'][0]['country'], 'PA')
+        self.assertIsNone(out['nodes']['hall']['radios'][0]['txpower'])
         self.assertTrue((self.base / 'flint/run/radios-hall.json').exists())
         # Channel 149 + HE160 and channel 165 + HE80 must be rejected before editing wireless.
         res1 = json.loads(self.call('radio-set', 'hall', 'radio0', '149', 'HE160'))
         self.assertEqual(res1['state'], 'invalid-channel-width')
         res2 = json.loads(self.call('radio-set', 'hall', 'radio0', '165', 'HE80'))
         self.assertEqual(res2['state'], 'invalid-channel-width')
+        # Invalid txpower and country values are rejected before editing wireless.
+        self.assertIn('invalid-txpower', self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '31', ok=False))
+        self.assertIn('invalid-txpower', self.call('radio-set', 'hall', 'radio0', '36', 'HE80', 'abc', ok=False))
+        self.assertIn('invalid-country', self.call('radio-set', 'hall', 'radio0', '36', 'HE80', 'auto', 'USA', ok=False))
+        self.assertIn('invalid-country', self.call('radio-set', 'hall', 'radio0', '36', 'HE80', 'auto', 'us', ok=False))
+        self.assertIn('invalid-country', self.call('radio-set', 'hall', 'radio0', '36', 'HE80', 'auto', '12', ok=False))
         self.assertIn("option channel '36'", (self.base / 'hall/wireless').read_text())
+
+    def test_txpower_and_country_control(self):
+        # Set TX power only (keep country PA).
+        r1 = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '17'))
+        self.assertEqual((r1['state'], r1['txpower'], r1['country']), ('applied', 17, 'PA'))
+        w = (self.base / 'hall/wireless').read_text()
+        self.assertIn("option txpower '17'", w)
+        self.assertIn("option country 'PA'", w)
+        cached = json.loads((self.base / 'flint/run/radios-hall.json').read_text())
+        self.assertEqual(cached['radios'][0]['txpower'], 17)
+        # Repeating exact same channel/htmode/txpower/country is unchanged.
+        same = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '17', 'PA'))
+        self.assertEqual(same['state'], 'unchanged')
+        # Keep txpower via '-' while changing country to US.
+        r2 = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '-', 'US'))
+        self.assertEqual((r2['state'], r2['txpower'], r2['country']), ('applied', 17, 'US'))
+        w = (self.base / 'hall/wireless').read_text()
+        self.assertIn("option txpower '17'", w)
+        self.assertIn("option country 'US'", w)
+        # Reset txpower and country to auto (deletes both UCI options).
+        r3 = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', 'auto', 'auto'))
+        self.assertEqual((r3['state'], r3['txpower'], r3['country']), ('applied', None, None))
+        w = (self.base / 'hall/wireless').read_text()
+        self.assertNotIn('option txpower', w)
+        self.assertNotIn('option country', w)
+        # World domain '00' is accepted.
+        r4 = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '20', '00'))
+        self.assertEqual((r4['state'], r4['txpower'], r4['country']), ('applied', 20, '00'))
+        self.assertIn("option country '00'", (self.base / 'hall/wireless').read_text())
+        # Rollback restores previous txpower and country when radio setup fails.
+        (self.base / 'hall/failradio').touch()
+        rb = json.loads(self.call('radio-set', 'hall', 'radio0', '36', 'HE80', '10', 'DE'))
+        self.assertEqual(rb['state'], 'rolled-back')
+        w = (self.base / 'hall/wireless').read_text()
+        self.assertIn("option txpower '20'", w)
+        self.assertIn("option country '00'", w)
+        (self.base / 'hall/failradio').unlink()
 
     def test_apply_dfs_and_rollback(self):
         # Valid change applies and updates cache.
@@ -829,13 +873,17 @@ class RadioControl(Sync):
         self.assertEqual(rep['result']['state'], 'radios')
         self.assertEqual(rep['result']['id'], 'hall')
         q2 = {'id': 'r2', 'action': 'radio-set',
-              'data': {'id': 'hall', 'radio': 'radio0', 'channel': '44', 'htmode': 'HE80'},
+              'data': {'id': 'hall', 'radio': 'radio0', 'channel': '44', 'htmode': 'HE80', 'txpower': '15', 'country': 'IE'},
               'at': int(time.monotonic())}
         (self.base / 'flint/run/queue').write_text(json.dumps(q2))
         self.call('web')
         rep2 = json.loads((self.base / 'flint/run/reply').read_text())
         self.assertEqual(rep2['result']['state'], 'applied')
-        self.assertIn("option channel '44'", (self.base / 'hall/wireless').read_text())
+        self.assertEqual((rep2['result']['txpower'], rep2['result']['country']), (15, 'IE'))
+        w = (self.base / 'hall/wireless').read_text()
+        self.assertIn("option channel '44'", w)
+        self.assertIn("option txpower '15'", w)
+        self.assertIn("option country 'IE'", w)
 
     def test_stale_stage_delta_and_concurrent_lanes(self):
         # Orphaned UCI delta from an earlier failed stage must not leak into the next radio-set.

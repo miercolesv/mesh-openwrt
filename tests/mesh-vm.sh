@@ -664,16 +664,16 @@ bad_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1
 bad_res=$(submit_web radio-set "$bad_payload")
 echo "$bad_res" | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["state"]=="invalid-channel-width", r' || \
     fail "expected invalid-channel-width for 149+VHT160: $bad_res"
-set_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1","radio":"radio1","channel":"149","htmode":"VHT40"})))')
+set_payload=$(python3 -c 'import json; print(json.dumps(json.dumps({"id":"floor1","radio":"radio1","channel":"149","htmode":"VHT40","txpower":"17","country":"US"})))')
 set_res=$(submit_web radio-set "$set_payload")
-echo "$set_res" | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["state"]=="applied" and r["live_channel"]==149, r' || \
+echo "$set_res" | python3 -c 'import sys,json; r=json.load(sys.stdin); assert r["state"]=="applied" and r["live_channel"]==149 and r["txpower"]==17 and r["country"]=="US", r' || \
     fail "centralized radio-set floor1 failed: $set_res"
 vm flint "ubus call meshmon status" | python3 -c '
 import sys, json
 by = {n["id"]: n for n in json.load(sys.stdin)["nodes"]}
 rc = by["floor1"].get("radio_cfg") or []
 r1 = next((x for x in rc if x["radio"] == "radio1"), None)
-assert r1 and r1["channel"] == "149" and r1["htmode"] == "VHT40", rc
+assert r1 and r1["channel"] == "149" and r1["htmode"] == "VHT40" and r1["txpower"] == 17 and r1["country"] == "US", rc
 ' || fail "radio_cfg not exposed in meshmon status after radio-set"
 ok "centralized radio control verified: rejected 149+VHT160, moved floor1 radio1 to ch 149 VHT40 live"
 

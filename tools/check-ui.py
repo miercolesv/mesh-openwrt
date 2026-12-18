@@ -55,8 +55,13 @@ with sync_playwright() as pw:
         assert not any('Ch 149' in t for t in ch_opts), ch_opts
         page.select_option('#mesh-radio-width', '80')
         page.select_option('#mesh-radio-channel', '149')
+        page.select_option('#mesh-radio-txpower', '17')
+        page.fill('#mesh-radio-country', 'US')
         page.click('#modal button:has-text("Apply")')
         page.wait_for_selector('text=applied ch 149 (HE80)')
+        assert '17 dBm · US' in page.text_content('#notes')
+        assert '17 dBm · US' in page.text_content('#app')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         fixture = dict(node='flint', dev='phy0-ap0', primary=2412, width=20, country='IE',
                        measured=int(time.time()), neighbors=[dict(center=2412, width=20, dbm=-50)],
                        channels=[dict(primary=f, center=f, width=20, allowed=True, dfs=False, busy=b)

@@ -153,6 +153,8 @@ function status() {
                             width:type(r.width) == 'int' ? r.width : null,
                             family:type(r.family) == 'string' ? r.family : 'HE',
                             country:type(r.country) == 'string' ? r.country : null,
+                            txpower:type(r.txpower) == 'int' ? r.txpower : null,
+                            live_txpower:type(r.live_txpower) == 'int' ? r.live_txpower : null,
                             dev:type(r.dev) == 'string' ? r.dev : null,
                             status:type(r.status) == 'string' ? r.status : null
                         });

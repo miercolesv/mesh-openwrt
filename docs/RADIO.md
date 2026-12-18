@@ -1,14 +1,14 @@
 # Centralized radio channels and surveys · 0.9.0
 
-You can inspect and change every enrolled AP's **channel and bandwidth (20 / 40 / 80 / 160 MHz)** centrally from the controller, and run `mesh-radio` channel surveys to compare interference before choosing channels. Nothing changes channel, width or power automatically without your action.
+You can inspect and change every enrolled AP's **channel, bandwidth (20 / 40 / 80 / 160 MHz), TX power, and country** centrally from the controller, and run `mesh-radio` channel surveys to compare interference before choosing channels. Nothing changes channel, width or power automatically without your action.
 
-## Change channel and bandwidth from the controller
+## Change channel, bandwidth, TX power, and country from the controller
 
 Open **LuCI → Status → Mesh topology → Radio advice** on the controller:
 
-1. Select **Refresh radios** (if widths aren't shown yet) to pull current `channel`, `htmode`, country, and any down-radio status from every enrolled AP.
+1. Select **Refresh radios** (if widths, TX power, or country aren't shown yet) to pull current `channel`, `htmode`, `txpower`, `country`, and any down-radio status from every enrolled AP.
 2. Select **Edit** next to any AP radio (including a down/`no-hostapd` radio so you can fix a bad setting centrally).
-3. Choose **Width (MHz)** and **Channel**.
+3. Choose **Width (MHz)**, **Channel**, **TX power** (`Auto` or `0–30 dBm`), and **Country** (2-letter ISO code, `00`, or blank for driver default).
    - The modal queries the AP's active `nl80211` regulatory table live and hides invalid channel/width combinations (for example, channel 149–165 are automatically hidden when 160 MHz is selected, and channel 165 is hidden above 20 MHz).
    - DFS channels (and 160 MHz blocks spanning DFS channels such as 36–64) are clearly marked `· DFS` with a ~60 s radar-check notice.
 4. Select **Apply**. The AP validates the block against its regulatory domain, atomically updates `/etc/config/wireless`, reloads the radio, and waits up to 10 seconds for `hostapd`:
@@ -21,7 +21,7 @@ Open **LuCI → Status → Mesh topology → Radio advice** on the controller:
 ```sh
 mesh-sync radios                              # list managed radios on all enrolled APs
 mesh-sync radios floor1                       # list managed radios on one AP
-mesh-sync radio-set floor1 radio1 149 HE80    # set channel & htmode (use 'auto' for auto channel)
+mesh-sync radio-set floor1 radio1 149 HE80 [txpower|auto|-] [country|auto|-]  # set channel, htmode, and optional TX power / country
 ```
 
 ## Run a survey

@@ -439,10 +439,16 @@ function radioWiphyInfo(band, dev) {
     function nlReq(cmd, flags, attrs) {
         try { return nl.request(cmd, flags, attrs); } catch (e) { return null; }
     }
-    let wiphy = null;
+    let wiphy = null, live_txpower = null;
     if (dev) {
-        for (let i in (nlReq(C.NL80211_CMD_GET_INTERFACE, C.NLM_F_DUMP, {}) || []))
-            if (i.ifname === dev && type(i.wiphy) == 'int') { wiphy = i.wiphy; break; }
+        for (let i in (nlReq(C.NL80211_CMD_GET_INTERFACE, C.NLM_F_DUMP, {}) || [])) {
+            if (i.ifname === dev) {
+                if (type(i.wiphy) == 'int') wiphy = i.wiphy;
+                if (type(i.wiphy_tx_power_level) == 'int' && i.wiphy_tx_power_level >= 0)
+                    live_txpower = int(i.wiphy_tx_power_level / 100);
+                break;
+            }
+        }
         if (wiphy == null) {
             let m = match(dev, /^phy([0-9]+)-/);
             if (m) wiphy = int(m[1]);
@@ -452,19 +458,24 @@ function radioWiphyInfo(band, dev) {
         wiphy != null ? { wiphy, split_wiphy_dump:true } : { split_wiphy_dump:true });
     if (type(phys) == 'object') phys = [phys];
     if (type(phys) != 'array') return null;
-    let targetBand = band === '2g' ? 2 : 5, chosen = null, freqs = {};
+    let targetBand = band === '2g' ? 2 : 5, chosen = null, freqs = {}, max_txpower = null;
     for (let p in phys) {
-        let found = {};
+        let found = {}, maxp = null;
         for (let b in (p?.wiphy_bands || [])) {
             for (let f in (b?.freqs || [])) {
                 if (type(f?.freq) != 'int') continue;
                 let fb = f.freq < 3000 ? 2 : f.freq < 5925 ? 5 : 6;
                 if (fb !== targetBand) continue;
                 let ch = fb == 2 ? (f.freq == 2484 ? 14 : int((f.freq - 2407) / 5)) : int((f.freq - 5000) / 5);
-                found[ch] = { ch, freq:f.freq, ok:!f.disabled && !(f.no_ir && !f.radar), dfs:!!f.radar };
+                let ok = !f.disabled && !(f.no_ir && !f.radar);
+                found[ch] = { ch, freq:f.freq, ok, dfs:!!f.radar };
+                if (ok && type(f.max_tx_power) == 'int' && f.max_tx_power >= 0) {
+                    let dbm = int(f.max_tx_power / 100);
+                    if (maxp == null || dbm > maxp) maxp = dbm;
+                }
             }
         }
-        if (length(keys(found))) { chosen = p; freqs = found; break; }
+        if (length(keys(found))) { chosen = p; freqs = found; max_txpower = maxp; break; }
     }
     if (!chosen) return null;
     let reg = nlReq(C.NL80211_CMD_GET_REG, 0, type(chosen.wiphy) == 'int' ? { wiphy:chosen.wiphy } : {}) ||
@@ -479,7 +490,7 @@ function radioWiphyInfo(band, dev) {
                     has160 = true;
         }
     }
-    return { freqs, country, has160 };
+    return { freqs, country, has160, live_txpower, max_txpower };
 }
 function radioManagedDevices(c) {
     let devs = {}, order = [];
@@ -532,7 +543,7 @@ function radioStatus(bus, radioName, targets) {
     }
     return { dev, live_channel, live_freq, status:st, retry_failed:!!r.retry_setup_failed };
 }
-function radioStage(radioName, channel, htmode, before) {
+function radioStage(radioName, opts, before) {
     let dir = run + 'stage';
     fs.mkdir(dir, 0700);
     fs.mkdir(dir + '/delta', 0700);
@@ -540,13 +551,25 @@ function radioStage(radioName, channel, htmode, before) {
     write(dir + '/wireless', before);
     let c = uci.cursor(dir, dir + '/delta', dir + '/empty');
     ensure(c.get('wireless', radioName) == 'wifi-device', 'unknown-radio');
-    ensure(c.set('wireless', radioName, 'channel', channel), 'stage-failed');
-    ensure(c.set('wireless', radioName, 'htmode', htmode), 'stage-failed');
+    ensure(c.set('wireless', radioName, 'channel', opts.channel), 'stage-failed');
+    ensure(c.set('wireless', radioName, 'htmode', opts.htmode), 'stage-failed');
+    for (let k in ['txpower', 'country']) {
+        if (!exists(opts, k)) continue;
+        if (opts[k] == null) {
+            if (c.get('wireless', radioName, k) != null)
+                ensure(c.delete('wireless', radioName, k), 'stage-failed');
+        } else {
+            ensure(c.set('wireless', radioName, k, opts[k]), 'stage-failed');
+        }
+    }
     ensure(c.commit('wireless'), 'stage-failed');
     fs.unlink(dir + '/delta/wireless');
     let check = uci.cursor(dir, dir + '/delta', dir + '/empty');
-    ensure(check.get('wireless', radioName, 'channel') === channel &&
-        check.get('wireless', radioName, 'htmode') === htmode, 'verify-stage');
+    ensure(check.get('wireless', radioName, 'channel') === opts.channel &&
+        check.get('wireless', radioName, 'htmode') === opts.htmode, 'verify-stage');
+    for (let k in ['txpower', 'country'])
+        if (exists(opts, k))
+            ensure((check.get('wireless', radioName, k) ?? null) === opts[k], 'verify-stage');
     let next = fs.readfile(dir + '/wireless');
     ensure(length(next) > 0, 'empty-stage');
     return next;
@@ -595,8 +618,11 @@ function radioAgent(q, s) {
                     if (allOk) { push(widths, 160); break; }
                 }
             }
+            let txpower = valid(d.txpower, /^[0-9]{1,2}$/) && int(d.txpower) >= 0 && int(d.txpower) <= 30 ? int(d.txpower) : null;
             push(out, { radio:rname, band, channel:type(d.channel) == 'string' ? d.channel : 'auto',
-                htmode:hm, width, family, country:type(d.country) == 'string' ? d.country : (info?.country ?? null),
+                htmode:hm, width, family,
+                country:valid(d.country, /^([A-Z]{2}|00)$/) ? d.country : (info?.country ?? null),
+                txpower, live_txpower:info?.live_txpower ?? null, max_txpower:info?.max_txpower ?? null,
                 dev:st.dev, live_channel:st.live_channel, live_freq:st.live_freq, status:st.status,
                 channels, widths });
         }
@@ -620,13 +646,32 @@ function radioAgent(q, s) {
     ensure((band === '2g' && (width === 20 || width === 40)) ||
         (band === '5g' && index([20, 40, 80, 160], width) >= 0), 'invalid-htmode');
     ensure(type(q.channel) == 'string' && (q.channel === 'auto' || match(q.channel, /^[0-9]{1,3}$/)), 'invalid-channel');
+    let hasTx = exists(q, 'txpower') && q.txpower != null;
+    let txVal = null;
+    if (hasTx) {
+        let raw = type(q.txpower) == 'int' ? '' + q.txpower : q.txpower;
+        ensure(type(raw) == 'string' && (raw === 'auto' || raw === '' ||
+            (valid(raw, /^[0-9]{1,2}$/) && int(raw) >= 0 && int(raw) <= 30)), 'invalid-txpower');
+        txVal = (raw === 'auto' || raw === '') ? null : '' + int(raw);
+    }
+    let hasCountry = exists(q, 'country') && q.country != null;
+    let countryVal = null;
+    if (hasCountry) {
+        ensure(type(q.country) == 'string' &&
+            (q.country === 'auto' || q.country === '' || valid(q.country, /^([A-Z]{2}|00)$/)), 'invalid-country');
+        countryVal = (q.country === 'auto' || q.country === '') ? null : q.country;
+    }
+    let curTx = valid(d.txpower, /^[0-9]{1,2}$/) ? '' + int(d.txpower) : null;
+    let curCountry = valid(d.country, /^([A-Z]{2}|00)$/) ? d.country : null;
+    let countryChanging = hasCountry && countryVal !== curCountry;
     let chStr = q.channel;
     let curSt = radioStatus(bus, q.radio, devs[q.radio].targets);
     if (chStr !== 'auto') {
         let ch = int(chStr);
         let blk = radioBlock(band, ch, width);
         ensure(blk != null, 'invalid-channel-width');
-        let info = radioWiphyInfo(band, curSt.dev);
+        // Skip the old regulatory-domain check when country is changing; hostapd + rollback validates the new domain.
+        let info = !countryChanging ? radioWiphyInfo(band, curSt.dev) : null;
         if (info) {
             if (band === '5g') {
                 for (let sub in blk) ensure(info.freqs[sub]?.ok, 'channel-not-allowed');
@@ -638,12 +683,19 @@ function radioAgent(q, s) {
             }
         }
     }
-    if (d.channel === chStr && d.htmode === q.htmode && (curSt.status === 'serving' || curSt.status === 'dfs'))
+    let effTx = hasTx ? (txVal != null ? int(txVal) : null) : (curTx != null ? int(curTx) : null);
+    let effCountry = hasCountry ? countryVal : curCountry;
+    if (d.channel === chStr && d.htmode === q.htmode && (!hasTx || curTx === txVal) &&
+        (!hasCountry || curCountry === countryVal) && (curSt.status === 'serving' || curSt.status === 'dfs'))
         return { state:'unchanged', radio:q.radio, channel:chStr, htmode:q.htmode,
+            txpower:effTx, country:effCountry,
             live_channel:curSt.live_channel, live_freq:curSt.live_freq };
     let before = fs.readfile(wireless);
     ensure(before, 'read-wireless');
-    let after = radioStage(q.radio, chStr, q.htmode, before);
+    let stageOpts = { channel:chStr, htmode:q.htmode };
+    if (hasTx) stageOpts.txpower = txVal;
+    if (hasCountry) stageOpts.country = countryVal;
+    let after = radioStage(q.radio, stageOpts, before);
     ensure(before === fs.readfile(wireless), 'concurrent-edit');
     write(wireless, after);
     reload();
@@ -653,9 +705,11 @@ function radioAgent(q, s) {
         last = radioStatus(bus, q.radio, devs[q.radio].targets);
         if (last.status === 'serving')
             return { state:'applied', radio:q.radio, channel:chStr, htmode:q.htmode,
+                txpower:effTx, country:effCountry,
                 live_channel:last.live_channel, live_freq:last.live_freq };
         if (last.status === 'dfs')
             return { state:'dfs-cac', radio:q.radio, channel:chStr, htmode:q.htmode,
+                txpower:effTx, country:effCountry,
                 live_channel:last.live_channel, live_freq:last.live_freq };
         if (last.retry_failed) break;
     }
@@ -966,6 +1020,9 @@ function radioSanitize(raw) {
         let width = type(r.width) == 'int' && index([20,40,80,160], r.width) >= 0 ? r.width : null;
         let family = valid(r.family, /^(HT|VHT|HE|EHT)$/) ? r.family : 'HE';
         let country = valid(r.country, /^([A-Z]{2}|00)$/) ? r.country : null;
+        let txpower = type(r.txpower) == 'int' && r.txpower >= 0 && r.txpower <= 30 ? r.txpower : null;
+        let live_txpower = type(r.live_txpower) == 'int' && r.live_txpower >= 0 && r.live_txpower <= 36 ? r.live_txpower : null;
+        let max_txpower = type(r.max_txpower) == 'int' && r.max_txpower >= 0 && r.max_txpower <= 36 ? r.max_txpower : null;
         let dev = valid(r.dev, /^[a-zA-Z0-9_.-]{1,15}$/) ? r.dev : null;
         let live_channel = type(r.live_channel) == 'int' && r.live_channel >= 1 && r.live_channel <= 233 ? r.live_channel : null;
         let live_freq = type(r.live_freq) == 'int' && r.live_freq >= 2400 && r.live_freq <= 7125 ? r.live_freq : null;
@@ -977,7 +1034,8 @@ function radioSanitize(raw) {
         let widths = [];
         for (let w in (type(r.widths) == 'array' ? slice(r.widths, 0, 8) : []))
             if (type(w) == 'int' && index([20,40,80,160], w) >= 0) push(widths, w);
-        push(out, { radio:r.radio, band, channel, htmode, width, family, country, dev,
+        push(out, { radio:r.radio, band, channel, htmode, width, family, country,
+            txpower, live_txpower, max_txpower, dev,
             live_channel, live_freq, status, channels, widths });
     }
     return out;
@@ -1008,13 +1066,26 @@ function radioSet(d, list, data) {
     ensure(valid(data.htmode, /^(HT|VHT|HE|EHT)(20|40|80|160)$/), 'invalid-htmode');
     let peer = filter(list, p => p.id === data.id)[0];
     ensure(peer, 'unknown-node');
-    let res = request(peer, { v:1, epoch:d.epoch, revision:d.revision, op:'radio', phase:'set',
-        radio:data.radio, channel:data.channel, htmode:data.htmode });
+    let msg = { v:1, epoch:d.epoch, revision:d.revision, op:'radio', phase:'set',
+        radio:data.radio, channel:data.channel, htmode:data.htmode };
+    if (exists(data, 'txpower') && data.txpower != null) {
+        let raw = type(data.txpower) == 'int' ? '' + data.txpower : data.txpower;
+        ensure(type(raw) == 'string' && (raw === 'auto' || raw === '' ||
+            (valid(raw, /^[0-9]{1,2}$/) && int(raw) >= 0 && int(raw) <= 30)), 'invalid-txpower');
+        msg.txpower = (raw === 'auto' || raw === '') ? 'auto' : '' + int(raw);
+    }
+    if (exists(data, 'country') && data.country != null) {
+        ensure(type(data.country) == 'string' &&
+            (data.country === 'auto' || data.country === '' || valid(data.country, /^([A-Z]{2}|00)$/)), 'invalid-country');
+        msg.country = data.country === '' ? 'auto' : data.country;
+    }
+    let res = request(peer, msg);
     if (res.state === 'applied' || res.state === 'dfs-cac' || res.state === 'unchanged') {
         radioFetch(d, peer);
         if (res.state === 'applied' && cfg.steering === 'active') distribute(d, list);
     }
     return { state:res.state, id:peer.id, radio:data.radio, channel:data.channel, htmode:data.htmode,
+        txpower:res.txpower ?? null, country:res.country ?? null,
         live_channel:res.live_channel ?? null, live_freq:res.live_freq ?? null, why:res.why ?? null };
 }
 
@@ -1294,8 +1365,11 @@ function controller() {
     let list = peers();
     if (cmd === 'radios') return radioList(d, list, ARGV[1]);
     if (cmd === 'radio-set') {
-        ensure(length(ARGV) == 5, 'usage-radio-set');
-        return radioSet(d, list, { id:ARGV[1], radio:ARGV[2], channel:ARGV[3], htmode:ARGV[4] });
+        ensure(length(ARGV) >= 5 && length(ARGV) <= 7, 'usage-radio-set');
+        let req = { id:ARGV[1], radio:ARGV[2], channel:ARGV[3], htmode:ARGV[4] };
+        if (length(ARGV) >= 6 && ARGV[5] !== '-') req.txpower = ARGV[5];
+        if (length(ARGV) >= 7 && ARGV[6] !== '-') req.country = ARGV[6];
+        return radioSet(d, list, req);
     }
     if (cmd === 'trial-check' || cmd === 'trial-run') return trialController(d, list);
     if (cmd === 'steer') return steerController(d, list);

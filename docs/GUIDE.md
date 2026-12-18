@@ -236,7 +236,7 @@ Captures contain device addresses. Run them through `python3 sanitize.py` before
 
 ## Channels and surveys
 
-From **Status → Mesh topology → Radio advice** on the Flint you can change any enrolled AP's channel and bandwidth (20 / 40 / 80 / 160 MHz) centrally: select **Edit** next to any radio, pick the width and an allowed channel (invalid channel/width combos such as ch 149 at 160 MHz are filtered out automatically, and DFS channels are marked), and select **Apply**. If `hostapd` fails to come up, the AP automatically rolls back to its previous radio settings. CLI equivalent on the Flint: `mesh-sync radios` and `mesh-sync radio-set <node> <radio> <ch|auto> <htmode>`.
+From **Status → Mesh topology → Radio advice** on the Flint you can change any enrolled AP's channel, bandwidth (20 / 40 / 80 / 160 MHz), TX power, and country centrally: select **Edit** next to any radio, pick the width, allowed channel, TX power (`Auto` or `0–30 dBm`), and country code (invalid channel/width combos such as ch 149 at 160 MHz are filtered out automatically, and DFS channels are marked), and select **Apply**. If `hostapd` fails to come up, the AP automatically rolls back to its previous radio settings. CLI equivalent on the Flint: `mesh-sync radios` and `mesh-sync radio-set <node> <radio> <ch|auto> <htmode> [txpower|auto|-] [country|auto|-]`.
 
 To measure interference first, run a survey on the AP, off-peak, one radio at a time: open **Network → Mesh node**, go to **Channel survey** and select **Survey** next to the radio. From the command line: `mesh-radio list`, then `mesh-radio survey phy1-ap0 --yes`.
 

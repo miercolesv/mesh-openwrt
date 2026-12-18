@@ -7,7 +7,7 @@
 ## Profile scope
 
 - **Managed keys:** `ssid` (1–32 bytes), `encryption` (`psk2`, `psk2+ccmp`, `sae-mixed`, `sae`), `key` (8–63 printable ASCII characters), and optional roaming keys (`ieee80211r`, `mobility_domain`, `ft_over_ds`, `ft_psk_generate_local`, `ieee80211k`, `bss_transition`).
-- **Untouched by shared profile sync:** Channel, width, transmit power, country, bridges/VLANs, DHCP, and any Wi-Fi sections not listed in each node's `meshsync.local.target` (such as guest, IoT, or hidden recovery SSIDs). Per-AP channel and bandwidth (`htmode`) can be changed individually via `mesh-sync radio-set` or **Status → Mesh topology → Radio advice → Edit** (see [RADIO.md](RADIO.md)).
+- **Untouched by shared profile sync:** Channel, width, transmit power, country, bridges/VLANs, DHCP, and any Wi-Fi sections not listed in each node's `meshsync.local.target` (such as guest, IoT, or hidden recovery SSIDs). Per-AP channel, bandwidth (`htmode`), TX power, and country can be changed individually via `mesh-sync radio-set` or **Status → Mesh topology → Radio advice → Edit** (see [RADIO.md](RADIO.md)).
 - **Eligibility:** Targets must be named, enabled, non-hidden `wifi-iface` sections in `ap` mode without multi-key options (`key1`, `sae_password`, `wpa_psk_file`, `wpa_psk`).
 
 ## CLI commands
@@ -33,7 +33,7 @@ mesh-sync publish                    # roll out previewed draft as the next revi
 mesh-sync rollback                   # restore previous SSID/security as a new revision
 mesh-sync status                     # show desired revision and per-AP state
 mesh-sync radios [node]              # list managed radios, channels, widths and allowed blocks
-mesh-sync radio-set <node> <radio> <ch|auto> <htmode>   # set one AP radio's channel and width with auto-rollback
+mesh-sync radio-set <node> <radio> <ch|auto> <htmode> [txpower|auto|-] [country|auto|-]   # set one AP radio's channel, width, TX power, and country with auto-rollback
 ```
 
 ## Rollout order and safety
